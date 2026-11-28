@@ -607,6 +607,38 @@ public class ToolBehaviourTests
         Assert.That(result.MatchedText!, Does.Contain("Math.Clamp"));
     }
 
+    /// <summary>
+    /// A path the pull request does not change has an empty one-path diff. The answer says so, and
+    /// where the changed files are listed, rather than that the pull request's diff is empty. Seen
+    /// live on a pull request of three files, 2026-11-28.
+    /// </summary>
+    [Test]
+    public async Task AnInlineCommentOnAPathThePullRequestDoesNotChangeSaysSo()
+    {
+        using var handler = new StubHttpMessageHandler();
+        handler.Enqueue(HttpStatusCode.OK, string.Empty, "text/plain");
+
+        using var client = ToolTestHost.CreateClient(handler);
+
+        var exception = await Expect.ThrowsAsync<McpException>(() =>
+            PullRequestWriteTools.AddPullRequestCommentAsync(
+                client,
+                ToolTestHost.CreateOptions(),
+                Repository,
+                42,
+                "A note",
+                Workspace,
+                path: "src/missing.txt",
+                line: 1,
+                lineType: "ADDED",
+                cancellationToken: TestContext.CurrentContext.CancellationToken));
+
+        Assert.That(Single(Expect.Single(handler.Requests), "path"), Is.EqualTo("src/missing.txt"));
+        Assert.That(exception.Message, Does.StartWith("This pull request does not change src/missing.txt, so it has no line to comment on."));
+        Assert.That(exception.Message, Does.Contain("getPullRequestDiff with no paths lists the files it does change"));
+        Assert.That(exception.Message, Does.Not.Contain("The diff is empty"));
+    }
+
     /// <summary>An explicit line number anchors to the side its <c>lineType</c> names.</summary>
     [TestCase("ADDED", "\"to\":12")]
     [TestCase("REMOVED", "\"from\":12")]

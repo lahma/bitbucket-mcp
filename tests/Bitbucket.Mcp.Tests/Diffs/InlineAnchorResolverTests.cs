@@ -302,13 +302,18 @@ public sealed class InlineAnchorResolverTests
         Assert.That(exception.Message, Does.Contain("Use a path exactly as the diff spells it."));
     }
 
+    /// <summary>
+    /// The diff the resolver gets is the one path's, so an empty one means the pull request does not
+    /// change that path; it does not mean the pull request has no diff.
+    /// </summary>
     [Test]
-    public void EmptyDiffSaysToFetchOneFirst()
+    public void AnEmptyDiffSaysThePullRequestDoesNotChangeThePath()
     {
         var exception = Expect.Throws<InlineAnchorException>(() => InlineAnchorResolver.Resolve([], "src/Report.cs", codeSnippet: "anything"));
 
-        Assert.That(exception.Message, Does.Contain("The diff is empty"));
-        Assert.That(exception.Message, Does.Contain("getPullRequestDiff"));
+        Assert.That(exception.Message, Does.StartWith("This pull request does not change src/Report.cs, so it has no line to comment on."));
+        Assert.That(exception.Message, Does.Contain("getPullRequestDiff with no paths lists the files it does change"));
+        Assert.That(exception.Message, Does.Not.Contain("The diff is empty"));
     }
 
     [TestCase("")]

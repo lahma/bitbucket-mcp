@@ -595,14 +595,17 @@ internal static class InlineAnchorResolver
 
     private static string UnknownPathMessage(IReadOnlyList<DiffFile> files, string path)
     {
-        var message = new StringBuilder();
-        message.Append(CultureInfo.InvariantCulture, $"This diff contains no file named {path}.");
-
+        // addPullRequestComment asks Bitbucket for the diff of the one path it comments on, so an
+        // empty diff means the pull request does not change that path, not that it changes nothing.
         if (files.Count == 0)
         {
-            message.Append(" The diff is empty — fetch it with getPullRequestDiff before commenting on a line.");
-            return message.ToString();
+            return string.Create(
+                CultureInfo.InvariantCulture,
+                $"This pull request does not change {path}, so it has no line to comment on. getPullRequestDiff with no paths lists the files it does change; pass one of them as path, spelled exactly as it is listed, or leave path, line and codeSnippet unset to comment on the pull request itself.");
         }
+
+        var message = new StringBuilder();
+        message.Append(CultureInfo.InvariantCulture, $"This diff contains no file named {path}.");
 
         message.Append(" It contains:");
         var listed = Math.Min(files.Count, MaxListedPaths);
