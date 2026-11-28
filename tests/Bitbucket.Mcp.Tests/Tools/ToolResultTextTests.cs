@@ -214,6 +214,42 @@ public sealed class ToolResultTextTests
         Assert.That(root.GetProperty("linesShown").GetInt32(), Is.GreaterThan(0));
     }
 
+    /// <summary>
+    /// A step whose last line is a minified bundle longer than the read itself: the tail comes back as
+    /// the end of that line, cut and marked, inside the inline limit — not as an empty log.
+    /// </summary>
+    [Test]
+    public async Task ALogLineLongerThanTheBudgetIsCutRatherThanDropped()
+    {
+        var bundle = "!function(){" + new string('x', 120_000) + "}(); // ERROR: bundle failed";
+
+        using var handler = new StubHttpMessageHandler();
+        handler.Enqueue(_ => StubHttpMessageHandler.CreateResponse(HttpStatusCode.OK, "step started\n" + bundle + "\n", "text/plain"));
+        await using var server = await InMemoryServer.StartAsync(handler);
+
+        var result = await server.CallAsync(
+            "getPipelineStepLog",
+            ("repository", "\"widgets\""),
+            ("pipeline", "\"8173\""),
+            ("stepUuid", $"\"{StepUuid}\""),
+            ("workspace", "\"acme\""));
+
+        Assert.That(result.IsError, Is.Not.True);
+
+        var text = Expect.Single(result.Content.OfType<TextContentBlock>()).Text;
+
+        Assert.That(text.Length, Is.LessThan(ClaudeCodeInlineLimit));
+
+        using var document = JsonDocument.Parse(text);
+        var root = document.RootElement;
+        var log = root.GetProperty("log").GetString();
+
+        Assert.That(root.GetProperty("linesShown").GetInt32(), Is.EqualTo(1));
+        Assert.That(root.GetProperty("truncated").GetBoolean(), Is.True);
+        Assert.That(log, Does.Contain("[line cut: the last "));
+        Assert.That(log, Does.EndWith("// ERROR: bundle failed\n"));
+    }
+
     /// <summary>One <c>new file</c> diff per table, every line of it added.</summary>
     private static string LargeDiff(int files, int linesPerFile)
     {

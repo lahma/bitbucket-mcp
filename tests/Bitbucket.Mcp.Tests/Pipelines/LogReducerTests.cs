@@ -337,6 +337,131 @@ public sealed class LogReducerTests
         Assert.That(excerpt.Hint, Does.Contain("maxLines shows no more"));
     }
 
+    /// <summary>
+    /// A last line longer than the whole budget — a minified bundle, a JSON dump — is cut inside, its
+    /// end kept, rather than dropped: a tail with nothing in it answers "why did the build fail?"
+    /// with nothing, and before the character budget that line came back whole.
+    /// </summary>
+    [Test]
+    public async Task TailCutsALastLineLongerThanTheBudgetInsteadOfDroppingIt()
+    {
+        var huge = new string('a', 100) + "END";
+        using var stream = Stream("short\n" + huge + "\n");
+
+        var excerpt = await LogReducer.TailAsync(
+            stream, maxLines: 10, maxChars: 40, byteBudget: 4096, rangeStart: 0, totalBytes: null,
+            TestContext.CurrentContext.CancellationToken);
+
+        Assert.That(excerpt.LinesShown, Is.EqualTo(1));
+        Assert.That(excerpt.Text, Does.Contain("... [line cut: the last 39 of 103 characters shown]\n" + huge[^39..] + "\n"));
+        Assert.That(excerpt.Text, Does.EndWith("END\n"));
+        Assert.That(excerpt.Text, Does.Not.Contain("short"));
+        Assert.That(excerpt.Truncated, Is.True);
+        Assert.That(excerpt.Hint, Does.Contain("maxLines shows no more"));
+    }
+
+    /// <summary>
+    /// A log that is one line longer than the ring still has an end. The ring holds only the tail of
+    /// that line, which used to be dropped as a partial first line and left the result empty.
+    /// </summary>
+    [Test]
+    public async Task TailKeepsTheOnlyLineWhenItIsLongerThanTheRing()
+    {
+        using var stream = Stream(new string('x', 10_000) + "FAILED\n");
+
+        var excerpt = await LogReducer.TailAsync(
+            stream, maxLines: 10, maxChars: NoCharacterBudget, byteBudget: 512, rangeStart: 0, totalBytes: null,
+            TestContext.CurrentContext.CancellationToken);
+
+        // 512 bytes of ring: 505 x's, FAILED and the newline. The line's full length is unknown.
+        Assert.That(excerpt.LinesShown, Is.EqualTo(1));
+        Assert.That(excerpt.Text, Does.Contain("... [line cut: the last 511 characters shown]\n"));
+        Assert.That(excerpt.Text, Does.EndWith("FAILED\n"));
+        Assert.That(excerpt.Truncated, Is.True);
+    }
+
+    [Test]
+    public async Task HeadCutsAFirstLineLongerThanTheBudgetInsteadOfDroppingIt()
+    {
+        var huge = "BEGIN" + new string('a', 100);
+        using var stream = Stream(huge + "\nnext\n");
+
+        var excerpt = await LogReducer.HeadAsync(
+            stream, maxLines: 10, maxChars: 40, byteBudget: 4096, totalBytes: null,
+            TestContext.CurrentContext.CancellationToken);
+
+        Assert.That(excerpt.LinesShown, Is.EqualTo(1));
+        Assert.That(excerpt.Text, Does.StartWith(huge[..39] + "\n... [line cut: the first 39 of 105 characters shown]\n"));
+        Assert.That(excerpt.Text, Does.Not.Contain("next"));
+        Assert.That(excerpt.Truncated, Is.True);
+        Assert.That(excerpt.Hint, Does.Contain("maxLines shows no more"));
+    }
+
+    /// <summary>
+    /// A search never reports matches it shows none of. The first match is cut around the hit, so
+    /// the matched text stays in view however deep into the line it sits.
+    /// </summary>
+    [Test]
+    public async Task SearchShowsTheFirstMatchCutAroundTheHitWhenItIsLongerThanTheBudget()
+    {
+        var huge = new string('x', 200) + "ERROR here" + new string('y', 200);
+        using var stream = Stream("quiet\n" + huge + "\nERROR two\n");
+
+        var excerpt = await LogReducer.SearchAsync(
+            stream, "error", contextLines: 0, maxLines: 100, maxChars: 40, totalBytes: null,
+            TestContext.CurrentContext.CancellationToken);
+
+        // 39 characters (the budget less a newline) centred on the hit at 200: from 183.
+        Assert.That(excerpt.MatchCount, Is.EqualTo(2));
+        Assert.That(excerpt.LinesShown, Is.EqualTo(1));
+        Assert.That(excerpt.Text, Does.StartWith(huge[183..222] + "\n... [line cut: 39 of 410 characters shown, around the match]\n"));
+        Assert.That(excerpt.Text, Does.Contain("ERROR here"));
+        Assert.That(excerpt.Text, Does.Contain("[truncated: 1 line shown of 2 matches; narrow pattern]"));
+        Assert.That(excerpt.Truncated, Is.True);
+    }
+
+    /// <summary>
+    /// When the first match and its context do not both fit, the context gives way, and says so with
+    /// the marker a gap between matches leaves.
+    /// </summary>
+    [Test]
+    public async Task TheFirstMatchsContextGivesWayToIt()
+    {
+        using var stream = Stream(new string('c', 100) + "\nERROR short\n");
+
+        var excerpt = await LogReducer.SearchAsync(
+            stream, "error", contextLines: 1, maxLines: 100, maxChars: 40, totalBytes: null,
+            TestContext.CurrentContext.CancellationToken);
+
+        Assert.That(excerpt.LinesShown, Is.EqualTo(1));
+        Assert.That(excerpt.Text, Is.EqualTo("... [1 line skipped]\nERROR short\n"));
+        Assert.That(excerpt.Truncated, Is.True);
+        Assert.That(excerpt.Hint, Does.Contain("maxLines shows no more"));
+    }
+
+    /// <summary>
+    /// A cut lands between characters, never inside a surrogate pair: half an emoji is not text, and
+    /// the encoder would write it out as an escape.
+    /// </summary>
+    [Test]
+    public async Task ACutNeverSplitsASurrogatePair()
+    {
+        var emoji = char.ConvertFromUtf32(0x1F600);
+        var huge = string.Concat(Enumerable.Repeat(emoji, 50)) + "END";
+        using var stream = Stream(huge + "\n");
+
+        // Room for 38 characters would start the cut on the low half of a pair, at 65.
+        var excerpt = await LogReducer.TailAsync(
+            stream, maxLines: 10, maxChars: 39, byteBudget: 4096, rangeStart: 0, totalBytes: null,
+            TestContext.CurrentContext.CancellationToken);
+
+        var line = excerpt.Text.Split('\n')[^2];
+
+        Assert.That(char.IsLowSurrogate(line[0]), Is.False);
+        Assert.That(line, Is.EqualTo(huge[66..]));
+        Assert.That(excerpt.Text, Does.Contain("[line cut: the last 37 of 103 characters shown]"));
+    }
+
     /// <summary>"line 00\n" to "line NN\n", eight characters a line.</summary>
     private static string NumberedLines(int count)
     {
