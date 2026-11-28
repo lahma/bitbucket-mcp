@@ -77,6 +77,7 @@ namespace Bitbucket.Mcp.Tools.Models;
 [JsonSerializable(typeof(PipelineStepSummary))]
 [JsonSerializable(typeof(PipelineDetail))]
 [JsonSerializable(typeof(PipelineTestReport))]
+[JsonSerializable(typeof(PipelineFailedTest))]
 [JsonSerializable(typeof(PipelineStepLogResult))]
 
 // Code Insights results.

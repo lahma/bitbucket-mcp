@@ -804,6 +804,39 @@ internal sealed class BitbucketApiClient : IDisposable
     }
 
     /// <summary>
+    /// Lists the failing cases of one step's test report, sorted by name: the first
+    /// <paramref name="pageSize"/> of them, and in <see cref="Page{T}.TotalSize"/> how many
+    /// Bitbucket lists in all.
+    /// </summary>
+    /// <remarks>
+    /// Only <c>FAILED</c> and <c>ERROR</c> cases are listed, and only those Bitbucket has read out
+    /// of the report so far (<see cref="PipelineTestCaseDto"/>). The answer has no <c>next</c> link,
+    /// so the page it returns is the one there is. Sorting by name makes a second call list the same
+    /// cases as the first.
+    /// </remarks>
+    internal async Task<Page<PipelineTestCaseDto>> ListPipelineStepFailedTestCasesAsync(
+        string workspace,
+        string repositorySlug,
+        string pipeline,
+        string stepUuid,
+        int pageSize,
+        CancellationToken cancellationToken = default)
+    {
+        var url = Pipeline(workspace, repositorySlug, pipeline)
+            .Segment("steps")
+            .Segment(stepUuid)
+            .Segment("test_reports")
+            .Segment("test_cases")
+            .Query("fields", FieldSets.PipelineTestCases)
+            .Query("pagelen", ClampPageSize(pageSize))
+            .Query("sort", "name")
+            .Build();
+
+        return await GetPageAsync(url, BitbucketWireJsonContext.Default.PipelineTestCasePage, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>
     /// Follows one pipeline run until <paramref name="isSettled"/> says it is done or
     /// <paramref name="pollDelays"/> runs out, whichever comes first.
     /// </summary>

@@ -41,6 +41,12 @@ internal sealed class PipelineReadTools
     /// <summary>What a 404 for one run says to do next.</summary>
     private const string RunIfMissing = "listPipelines lists the repository's runs with their numbers.";
 
+    /// <summary>
+    /// How many failing tests getPipeline names. Each costs up to about 1,300 characters with its
+    /// message and stack trace, so twenty keep the result well inside a client's inline limit (D27).
+    /// </summary>
+    internal const int FailedTestsNamed = 20;
+
     private PipelineReadTools()
     {
     }
@@ -120,8 +126,8 @@ internal sealed class PipelineReadTools
         "\"the image could not be pulled\" is frequently the whole answer. The result reports failedStepUuid, " +
         "which is exactly what getPipelineStepLog wants as stepUuid, and commitHash, which listCodeInsights " +
         "takes as commit. Pass includeTestReport=true to learn from the failed step's test report whether its " +
-        "tests failed, before reading its log. Accepts either identifier as pipeline: a build number like " +
-        "\"42\" or a braced uuid.")]
+        "tests failed, and which, before reading its log. Accepts either identifier as pipeline: a build " +
+        "number like \"42\" or a braced uuid.")]
     public static async Task<PipelineDetail> GetPipelineAsync(
         BitbucketApiClient client,
         BitbucketMcpOptions options,
@@ -131,7 +137,7 @@ internal sealed class PipelineReadTools
         string pipeline,
         [Description(ParameterDescriptions.Workspace)]
         string? workspace = null,
-        [Description("Also read the failed step's test report — Bitbucket's account of the JUnit-style XML the step left behind — and return how many tests passed, failed, errored and were skipped. Costs one more request, and only when a step failed. Omit to read the run and its steps alone.")]
+        [Description("Also read the failed step's test report — Bitbucket's account of the JUnit-style XML the step left behind — and return how many tests passed, failed, errored and were skipped, and the first 20 that failed or errored, by name, with each one's message and stack trace. Costs one more request when a step failed, and a second when some of its tests did. Omit to read the run and its steps alone.")]
         bool? includeTestReport = null,
         CancellationToken cancellationToken = default)
     {
@@ -171,18 +177,37 @@ internal sealed class PipelineReadTools
             // may be a build number: the uuid is the form these endpoints were verified with.
             var run = dto.Uuid ?? id;
 
+            PipelineTestReportDto? report;
+
             try
             {
-                var report = await client.GetPipelineStepTestReportAsync(resolvedWorkspace, slug, run, failedStep, cancellationToken)
+                report = await client.GetPipelineStepTestReportAsync(resolvedWorkspace, slug, run, failedStep, cancellationToken)
                     .ConfigureAwait(false);
-
-                return ResultMapper.WithTestReport(detail, report);
             }
             catch (Exception ex) when (FollowUpFailure.IsUnreadableExtra(ex, cancellationToken))
             {
                 // The run and its steps are the answer; the report is an extra the caller asked for,
                 // and failing to read it must not take the answer with it (D32).
                 return ResultMapper.WithUnreadableTestReport(detail, FollowUpFailure.Describe(ex));
+            }
+
+            if (report is null || ResultMapper.FailingTests(report) == 0)
+            {
+                return ResultMapper.WithTestReport(detail, report);
+            }
+
+            try
+            {
+                var failedCases = await client.ListPipelineStepFailedTestCasesAsync(
+                        resolvedWorkspace, slug, run, failedStep, FailedTestsNamed, cancellationToken)
+                    .ConfigureAwait(false);
+
+                return ResultMapper.WithTestReport(detail, report, failedCases);
+            }
+            catch (Exception ex) when (FollowUpFailure.IsUnreadableExtra(ex, cancellationToken))
+            {
+                // The counts are in hand, and stay (D32).
+                return ResultMapper.WithTestReport(detail, report, failedCasesUnreadable: FollowUpFailure.Describe(ex));
             }
         }).ConfigureAwait(false);
     }
