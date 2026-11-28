@@ -48,6 +48,15 @@ public class FieldSetTests
         Assert.That(paginated, Is.Not.Empty);
     }
 
+    /// <summary>
+    /// The Pipelines and code-insights services apply <c>fields=</c> to their error bodies too: a
+    /// failed <c>GET …/pipelines/42?fields=uuid,build_number</c> answers <c>{}</c>, and the reason
+    /// is lost. Naming <c>error</c> keeps it, so every set names it, whichever service it is for.
+    /// </summary>
+    [TestCaseSource(nameof(AllFieldSets))]
+    public void EveryFieldSetKeepsBitbucketsErrorEnvelope(string name, string value) =>
+        Assert.That(Entries(value), Does.Contain("error"), $"{name} does not name error, so a failure it filters loses Bitbucket's reason.");
+
     [Test]
     public void NonPaginatedFieldSetsExistSoTheRuleIsDiscriminating()
     {
@@ -111,9 +120,9 @@ public class FieldSetTests
 
         foreach (var entry in entries)
         {
-            var isEnvelopeKey = entry is "next" or "size" or "page" or "pagelen";
+            var isEnvelopeKey = entry is "next" or "size" or "page" or "pagelen" or "error";
 
-            Assert.That(isEnvelopeKey || entry.StartsWith("values.", StringComparison.Ordinal), Is.True, $"{name} is a paginated field set but names '{entry}', which is neither an envelope key nor a values.* member.");
+            Assert.That(isEnvelopeKey || entry.StartsWith("values.", StringComparison.Ordinal), Is.True, $"{name} is a paginated field set but names '{entry}', which is neither an envelope key, error, nor a values.* member.");
         }
     }
 

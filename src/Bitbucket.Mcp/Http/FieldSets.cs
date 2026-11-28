@@ -17,6 +17,15 @@ namespace Bitbucket.Mcp.Http;
 /// <c>next</c>.
 /// </para>
 /// <para>
+/// <b>The second rule: every field set ends with <c>error</c>.</b> The Pipelines and code-insights
+/// services apply <c>fields=</c> to their error bodies as well, so a request that failed answers
+/// <c>{}</c>, and Bitbucket's own explanation ("Pipeline with build number '42' not found") is gone
+/// before the tool can quote it. Naming <c>error</c> keeps the envelope, and a success has no
+/// <c>error</c> to add (both verified live on 2026-11-28). The pull-request API does not filter its
+/// errors, so there it changes nothing; it is on every set so that the rule needs no knowledge of
+/// which service answers, and the same test enforces it.
+/// </para>
+/// <para>
 /// Each list must stay in step with the DTO it fills. A field that is not requested deserialises
 /// as <see langword="null"/>, which is indistinguishable from "not set" — so adding a property to
 /// a DTO without adding it here produces a silent null, not an error.
@@ -36,7 +45,7 @@ internal static class FieldSets
         "values.close_source_branch,values.links.html.href," +
         "values.author.display_name,values.author.uuid,values.author.nickname," +
         "values.source.branch.name,values.source.commit.hash,values.source.repository.full_name," +
-        "values.destination.branch.name,values.destination.commit.hash,values.destination.repository.full_name";
+        "values.destination.branch.name,values.destination.commit.hash,values.destination.repository.full_name,error";
 
     /// <summary>
     /// <c>GET|POST|PUT /pullrequests[/{id}]</c> and the approve/decline/merge responses — fills
@@ -52,7 +61,7 @@ internal static class FieldSets
         "merge_commit.hash," +
         "reviewers.display_name,reviewers.uuid,reviewers.nickname," +
         "participants.role,participants.approved,participants.state," +
-        "participants.user.display_name,participants.user.uuid,participants.user.nickname";
+        "participants.user.display_name,participants.user.uuid,participants.user.nickname,error";
 
     /// <summary>
     /// <c>GET /pullrequests/{id}</c> for a diff since a commit — fills the part of
@@ -61,13 +70,13 @@ internal static class FieldSets
     /// Not paginated, so no <c>next</c>.
     /// </summary>
     internal const string PullRequestSource =
-        "source.commit.hash,source.repository.full_name,destination.branch.name";
+        "source.commit.hash,source.repository.full_name,destination.branch.name,error";
 
     /// <summary>
     /// <c>GET /merge-base/{spec}</c> — fills <c>CommitRefDto</c>. Only the hash is read: it is
     /// compared with the two ends of the range. Not paginated, so no <c>next</c>.
     /// </summary>
-    internal const string MergeBase = "hash";
+    internal const string MergeBase = "hash,error";
 
     /// <summary>
     /// <c>GET /pullrequests/{id}/comments</c> — fills <c>CommentDto</c>. <c>deleted</c> is
@@ -82,7 +91,7 @@ internal static class FieldSets
         "values.inline.path,values.inline.from,values.inline.to," +
         "values.inline.start_from,values.inline.start_to," +
         "values.resolution.created_on," +
-        "values.resolution.user.display_name,values.resolution.user.uuid,values.resolution.user.nickname";
+        "values.resolution.user.display_name,values.resolution.user.uuid,values.resolution.user.nickname,error";
 
     /// <summary>
     /// <c>POST /pullrequests/{id}/comments</c> — the single comment that was just created, filling
@@ -99,7 +108,7 @@ internal static class FieldSets
         "parent.id," +
         "inline.path,inline.from,inline.to,inline.start_from,inline.start_to," +
         "resolution.created_on," +
-        "resolution.user.display_name,resolution.user.uuid,resolution.user.nickname";
+        "resolution.user.display_name,resolution.user.uuid,resolution.user.nickname,error";
 
     /// <summary>
     /// <c>POST /pullrequests/{id}/approve</c> and <c>…/request-changes</c> — fills
@@ -108,7 +117,7 @@ internal static class FieldSets
     /// </summary>
     internal const string Participant =
         "role,approved,state," +
-        "user.display_name,user.uuid,user.nickname";
+        "user.display_name,user.uuid,user.nickname,error";
 
     /// <summary>
     /// <c>POST /pullrequests/{id}/comments/{cid}/resolve</c> — fills <c>CommentResolutionDto</c>.
@@ -117,7 +126,7 @@ internal static class FieldSets
     /// </summary>
     internal const string CommentResolution =
         "created_on," +
-        "user.display_name,user.uuid,user.nickname";
+        "user.display_name,user.uuid,user.nickname,error";
 
     /// <summary>
     /// <c>GET /pullrequests/{id}/diffstat</c> — fills <c>DiffStatEntryDto</c>. This is the entry
@@ -126,7 +135,7 @@ internal static class FieldSets
     internal const string DiffStat =
         "next,size," +
         "values.status,values.lines_added,values.lines_removed," +
-        "values.old.path,values.new.path";
+        "values.old.path,values.new.path,error";
 
     /// <summary>
     /// <c>GET /effective-default-reviewers</c> — fills <c>DefaultReviewerDto</c>. Each entry is a
@@ -135,7 +144,7 @@ internal static class FieldSets
     internal const string DefaultReviewers =
         "next,size," +
         "values.reviewer_type," +
-        "values.user.display_name,values.user.uuid,values.user.nickname";
+        "values.user.display_name,values.user.uuid,values.user.nickname,error";
 
     /// <summary>
     /// <c>GET /pullrequests/{id}/statuses</c> — fills <c>CommitStatusDto</c>. Without
@@ -144,7 +153,7 @@ internal static class FieldSets
     internal const string CommitStatuses =
         "next,size," +
         "values.state,values.key,values.name,values.url," +
-        "values.description,values.refname,values.updated_on";
+        "values.description,values.refname,values.updated_on,error";
 
     /// <summary>
     /// <c>GET /pullrequests/{id}/tasks</c> — fills <c>TaskDto</c>. Only the attached comment's
@@ -157,7 +166,7 @@ internal static class FieldSets
         "values.content.raw," +
         "values.creator.display_name,values.creator.uuid,values.creator.nickname," +
         "values.resolved_by.display_name,values.resolved_by.uuid,values.resolved_by.nickname," +
-        "values.comment.id";
+        "values.comment.id,error";
 
     /// <summary>
     /// <c>GET|POST|PUT /pullrequests/{id}/tasks[/{taskId}]</c> — one task, filling <c>TaskDto</c>.
@@ -172,7 +181,7 @@ internal static class FieldSets
         "content.raw," +
         "creator.display_name,creator.uuid,creator.nickname," +
         "resolved_by.display_name,resolved_by.uuid,resolved_by.nickname," +
-        "comment.id";
+        "comment.id,error";
 
     /// <summary>
     /// <c>GET /pipelines</c> — fills <see cref="Models.PipelineDto"/>.
@@ -192,7 +201,7 @@ internal static class FieldSets
         "values.target.ref_type,values.target.ref_name,values.target.commit.hash," +
         "values.target.selector.type,values.target.selector.pattern," +
         "values.trigger.name," +
-        "values.creator.display_name,values.creator.uuid,values.creator.nickname";
+        "values.creator.display_name,values.creator.uuid,values.creator.nickname,error";
 
     /// <summary>
     /// <c>GET /pipelines/{id}</c> — the same shape as <see cref="Pipelines"/> without the
@@ -204,7 +213,7 @@ internal static class FieldSets
         "target.ref_type,target.ref_name,target.commit.hash," +
         "target.selector.type,target.selector.pattern," +
         "trigger.name," +
-        "creator.display_name,creator.uuid,creator.nickname";
+        "creator.display_name,creator.uuid,creator.nickname,error";
 
     /// <summary>
     /// <c>GET /pipelines/{id}/steps</c> — fills <see cref="Models.PipelineStepDto"/>.
@@ -219,7 +228,7 @@ internal static class FieldSets
         "values.uuid,values.name,values.started_on,values.completed_on," +
         "values.duration_in_seconds,values.image.name," +
         "values.state.name,values.state.stage.name," +
-        "values.state.result.name,values.state.result.error.key,values.state.result.error.message";
+        "values.state.result.name,values.state.result.error.key,values.state.result.error.message,error";
 
     /// <summary>
     /// <c>GET /commit/{sha}/reports</c> — fills <see cref="Models.CodeInsightsReportDto"/>.
@@ -227,7 +236,7 @@ internal static class FieldSets
     internal const string CodeInsightsReports =
         "next,size," +
         "values.uuid,values.external_id,values.title,values.details,values.reporter," +
-        "values.report_type,values.result,values.link,values.created_on";
+        "values.report_type,values.result,values.link,values.created_on,error";
 
     /// <summary>
     /// <c>GET /commit/{sha}/reports/{id}/annotations</c> — fills
@@ -236,5 +245,5 @@ internal static class FieldSets
     internal const string CodeInsightsAnnotations =
         "next,size," +
         "values.uuid,values.path,values.line,values.summary,values.details," +
-        "values.annotation_type,values.result,values.severity,values.link";
+        "values.annotation_type,values.result,values.severity,values.link,error";
 }
