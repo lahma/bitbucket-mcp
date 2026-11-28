@@ -12,6 +12,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
 using ModelContextProtocol.Client;
+using ModelContextProtocol.Extensions.Tasks;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 
@@ -443,7 +444,9 @@ internal static class ToolFixtures
 /// <remarks>
 /// What a test sees here is what a client receives: the arguments pass the server's filters, and
 /// the result is the SDK's <see cref="CallToolResult"/>, text block and all — the one place a test
-/// can measure the text that most clients hand the model.
+/// can measure the text that most clients hand the model. The server's task store (D28) answers
+/// polls after a millisecond rather than the five seconds <see cref="TaskExecution.CreateStore"/>
+/// asks a real client to wait, because <c>CallToolWithPollingAsync</c> sleeps for real between them.
 /// </remarks>
 internal sealed class InMemoryServer : IAsyncDisposable
 {
@@ -494,7 +497,10 @@ internal sealed class InMemoryServer : IAsyncDisposable
         services
             .AddMcpServer()
             .WithStreamServerTransport(clientToServer.Reader.AsStream(), serverToClient.Writer.AsStream())
-            .WithBitbucketTools(McpServerSetup.CreateToolSerializerOptions(), options);
+            .WithBitbucketTools(
+                McpServerSetup.CreateToolSerializerOptions(),
+                options,
+                new InMemoryMcpTaskStore { DefaultPollIntervalMs = 1, DefaultTimeToLive = TaskExecution.TimeToLive });
 
         var provider = services.BuildServiceProvider();
         var stop = new CancellationTokenSource();

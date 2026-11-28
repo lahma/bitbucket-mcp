@@ -5,7 +5,8 @@ description: >-
   builds, through the bitbucket-mcp MCP server. Use when a task touches a Bitbucket pull request —
   reading a diff, leaving inline comments or tasks, approving or requesting changes, opening a pull
   request from a branch, merging or declining one — or when a Bitbucket build or pipeline is
-  failing and the question is why, and the bitbucket-mcp tools (`listPullRequests`,
+  failing and the question is why, or still running and the work waits on it, and the bitbucket-mcp
+  tools (`listPullRequests`,
   `getPullRequestDiff`, `addPullRequestComment`, `mergePullRequest`, `listPipelines`,
   `getPipelineStepLog` and the rest) are attached. Covers the order the calls go in: diffstat
   before diff content, snippet-anchored inline comments, a mergeability check before a merge,
@@ -86,7 +87,9 @@ Coming back to a review you already left:
 - **A `QUEUED` result is a merge under way, not a failure.** Bitbucket is merging in the background
   or holding the pull request in its branch's merge queue, which can take as long as the queue's
   builds. Never call `mergePullRequest` again to wait: `getPullRequest` shows `MERGED` once it lands,
-  and `getPullRequestMergeability` shows whether it is still queued and what holds it.
+  and `getPullRequestMergeability` shows whether it is still queued and what holds it. A client
+  with MCP tasks runs the merge as a task that follows the queue for up to 30 minutes, so `QUEUED`
+  is rare there.
 - `declinePullRequest` closes without merging and cannot be reopened through this server. When the
   author is expected to keep working, `setPullRequestReviewStatus` with `CHANGES_REQUESTED` is the
   tool instead.
@@ -111,6 +114,19 @@ Coming back to a review you already left:
    `draft=false` marks a draft ready for review, and `closeSourceBranch=true` makes the merge delete
    the branch. An omitted flag keeps its current value, so either one is a complete update on its
    own — no need to resend the title to make the call legal.
+
+## Wait for a build
+
+- After a push, call `waitForPipeline` once with `commit` set to the commit just pushed, instead of
+  polling `listPipelines` or `getPipeline`. It picks up that commit's newest run once Bitbucket has
+  created it, and returns the run finished, in `getPipeline`'s shape — so step 3 below is done.
+- A client with MCP tasks gets a task it polls itself, for up to an hour, and no turn is spent
+  waiting. Without tasks the call answers within 25 seconds: while `completed` is `false`, call it
+  again with the `pipeline` its hint names, and do other work in between when there is some.
+- A `PAUSED` run is waiting for someone to start a manual step. Waiting will not end it, so say so
+  instead of calling again.
+- An error that no run appeared means no definition in `bitbucket-pipelines.yml` matched the
+  commit's branch, or Pipelines is off for the repository. Waiting longer changes neither.
 
 ## Diagnose a failed build
 

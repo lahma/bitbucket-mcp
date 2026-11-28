@@ -5,7 +5,7 @@ namespace Bitbucket.Mcp.Tools;
 /// </summary>
 /// <remarks>
 /// Every tool that takes one of these repeats its description in <c>tools/list</c>, so each
-/// character here is paid up to twenty-two times by every session that attaches the server. They
+/// character here is paid up to twenty-three times by every session that attaches the server. They
 /// stay short by leaning on <see cref="ServerInstructions"/>, which states the rules once: what a
 /// slug is and that a display name never is one, and that a cursor is opaque.
 /// </remarks>

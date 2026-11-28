@@ -12,6 +12,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
 using ModelContextProtocol;
+using ModelContextProtocol.Extensions.Tasks;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 
@@ -82,7 +83,8 @@ internal static class McpServerSetup
         services.AddSingleton(CredentialProviderFactory.Create);
         services.AddSingleton(sp => new BitbucketApiClient(
             sp.GetRequiredService<ICredentialProvider>(),
-            sp.GetRequiredService<ILoggerFactory>()));
+            sp.GetRequiredService<ILoggerFactory>(),
+            sp.GetRequiredService<TimeProvider>()));
 
         var jsonOptions = CreateToolSerializerOptions();
 
@@ -100,7 +102,7 @@ internal static class McpServerSetup
                 serverOptions.ServerInstructions = ServerInstructions.Text;
             })
             .WithStdioServerTransport()
-            .WithBitbucketTools(jsonOptions, options);
+            .WithBitbucketTools(jsonOptions, options, TaskExecution.CreateStore());
 
         await using var provider = services.BuildServiceProvider();
 
@@ -125,16 +127,29 @@ internal static class McpServerSetup
     }
 
     /// <summary>
-    /// Registers the tool surface, the two filters in front of it and, unless <paramref name="options"/>
-    /// turns it off, the shipped skill: what every transport serves.
+    /// Registers the tool surface, the two filters in front of it, the Tasks extension (D28) and,
+    /// unless <paramref name="options"/> turns it off, the shipped skill: what every transport serves.
     /// </summary>
     /// <remarks>
+    /// <para>
     /// One <c>WithTools&lt;T&gt;(jsonOptions)</c> per tool class — never <c>WithToolsFromAssembly</c>
     /// (IL2026). These also populate the tool collection, which is what makes the server advertise
     /// the <c>tools</c> capability and answer <c>tools/list</c>. Factored out of
-    /// <see cref="RunStdioAsync"/> so that a test can serve exactly this over an in-memory transport.
+    /// <see cref="RunStdioAsync"/> so that a test can serve exactly this over an in-memory transport,
+    /// with a task store that answers polls sooner.
+    /// </para>
+    /// <para>
+    /// A call the guard refuses is never made a task. The guard is an ordinary call-tool filter, and
+    /// for a task those run in the background after the task is created, so a misspelled argument
+    /// would reach the caller only at its first poll of <c>tasks/get</c>. The SDK's way to run a
+    /// filter before task creation is experimental (MCPEXP002); the execution-mode selector is not.
+    /// </para>
     /// </remarks>
-    internal static IMcpServerBuilder WithBitbucketTools(this IMcpServerBuilder builder, JsonSerializerOptions jsonOptions, BitbucketMcpOptions options)
+    internal static IMcpServerBuilder WithBitbucketTools(
+        this IMcpServerBuilder builder,
+        JsonSerializerOptions jsonOptions,
+        BitbucketMcpOptions options,
+        IMcpTaskStore taskStore)
     {
         builder
             .WithTools<PullRequestReadTools>(jsonOptions)
@@ -144,7 +159,9 @@ internal static class McpServerSetup
             {
                 filters.AddCallToolFilter(RefuseUnknownArguments);
                 filters.AddCallToolFilter(ExposeTheCallsClient);
-            });
+            })
+            .WithTasks(taskStore, static tasks => tasks.ExecutionModeSelector = static request =>
+                Refusal(request) is null ? TaskExecution.SelectMode(request) : McpTaskExecutionMode.Synchronous);
 
         // D26: the skill is served only when nothing else installs it. Off, the server declares
         // neither the Skills extension nor the resources capability.
@@ -170,10 +187,7 @@ internal static class McpServerSetup
         McpRequestHandler<CallToolRequestParams, CallToolResult> next) =>
         (context, cancellationToken) =>
         {
-            if (context.Params is { } call &&
-                context.Server.ServerOptions.ToolCollection is { } toolCollection &&
-                toolCollection.TryGetPrimitive(call.Name, out var tool) &&
-                ToolArguments.Refuse(tool.ProtocolTool, call.Arguments?.Keys) is { } refusal)
+            if (Refusal(context) is { } refusal)
             {
                 return ValueTask.FromResult(new CallToolResult
                 {
@@ -184,6 +198,14 @@ internal static class McpServerSetup
 
             return next(context, cancellationToken);
         };
+
+    /// <summary>Why the guard refuses a call, or <see langword="null"/> when it lets it through.</summary>
+    private static string? Refusal(RequestContext<CallToolRequestParams> context) =>
+        context.Params is { } call &&
+        context.Server.ServerOptions.ToolCollection is { } toolCollection &&
+        toolCollection.TryGetPrimitive(call.Name, out var tool)
+            ? ToolArguments.Refuse(tool.ProtocolTool, call.Arguments?.Keys)
+            : null;
 
     /// <summary>
     /// Builds the tool-facing serializer options that every <c>WithTools&lt;T&gt;</c> registration —

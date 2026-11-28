@@ -25,7 +25,7 @@ namespace Bitbucket.Mcp.Tests.Tools;
 public class ToolSchemaTests
 {
     /// <summary>Parameter names the SDK must never expose: they are bound from DI or the protocol.</summary>
-    private static readonly string[] NeverInSchema = ["client", "options", "progress", "cancellationToken"];
+    private static readonly string[] NeverInSchema = ["client", "options", "request", "progress", "cancellationToken"];
 
     /// <summary>
     /// D6, asserted where it matters: the schemas above are only the shipped ones if the options
@@ -54,6 +54,10 @@ public class ToolSchemaTests
         "getPipeline",
         "repository,pipeline,workspace,includeTestReport",
         "repository,pipeline")]
+    [TestCase(
+        "waitForPipeline",
+        "repository,workspace,pipeline,commit",
+        "repository")]
     [TestCase(
         "getPipelineStepLog",
         "repository,pipeline,stepUuid,workspace,mode,pattern,contextLines,maxLines",

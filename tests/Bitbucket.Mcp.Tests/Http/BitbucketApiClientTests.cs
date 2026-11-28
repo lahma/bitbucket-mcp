@@ -1136,7 +1136,7 @@ public class BitbucketApiClientTests
             412,
             new MergeRequest(),
             waits.Add,
-            TestContext.CurrentContext.CancellationToken);
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
 
         Assert.That(Expect.NotNull(outcome.PullRequest).State, Is.EqualTo("MERGED"));
         Assert.That(outcome.TaskId, Is.Null);

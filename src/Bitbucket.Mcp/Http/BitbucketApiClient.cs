@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
@@ -61,11 +62,12 @@ internal sealed class BitbucketApiClient : IDisposable
     private const string ProjectUrl = "https://github.com/lahma/bitbucket-mcp";
 
     /// <summary>
-    /// How long <see cref="MergeAsync"/> waits between looks at a merge task, and so how many looks
-    /// it takes: 25 seconds in all. Long enough for a merge that merely ran past Bitbucket's
-    /// synchronous timeout; short enough to stay inside the tool-call timeouts MCP clients apply. A
-    /// merge queue can hold a pull request for as long as its builds take, which no tool call should
-    /// wait out — that case comes back as the task, and the read tools follow it from there.
+    /// How long <see cref="MergeAsync"/> waits between looks at a merge task by default, and so how
+    /// many looks it takes: 25 seconds in all. Long enough for a merge that merely ran past
+    /// Bitbucket's synchronous timeout; short enough to stay inside the tool-call timeouts MCP
+    /// clients apply. A merge queue can hold a pull request for as long as its builds take, which no
+    /// synchronous tool call should wait out — that case comes back as the task, unless the call runs
+    /// as an MCP task and passes a longer schedule (D28).
     /// </summary>
     internal static readonly TimeSpan[] MergeTaskPollDelays =
     [
@@ -91,8 +93,16 @@ internal sealed class BitbucketApiClient : IDisposable
     /// the test constructor below cannot be satisfied from the service collection because
     /// <see cref="HttpMessageHandler"/> is not registered.
     /// </summary>
-    internal BitbucketApiClient(ICredentialProvider credentialProvider, ILoggerFactory loggerFactory)
-        : this(credentialProvider, loggerFactory, CreateTransport(), baseAddress: null, timeProvider: null)
+    /// <param name="credentialProvider">Supplies the <c>Authorization</c> header per request.</param>
+    /// <param name="loggerFactory">Source of the handlers' loggers.</param>
+    /// <param name="timeProvider">
+    /// The container's clock, which the retry backoff and every wait this client makes sleep on.
+    /// </param>
+    internal BitbucketApiClient(
+        ICredentialProvider credentialProvider,
+        ILoggerFactory loggerFactory,
+        TimeProvider? timeProvider = null)
+        : this(credentialProvider, loggerFactory, CreateTransport(), baseAddress: null, timeProvider)
     {
     }
 
@@ -738,6 +748,75 @@ internal sealed class BitbucketApiClient : IDisposable
     }
 
     /// <summary>
+    /// Follows one pipeline run until <paramref name="isSettled"/> says it is done or
+    /// <paramref name="pollDelays"/> runs out, whichever comes first.
+    /// </summary>
+    /// <remarks>
+    /// Given <paramref name="pipeline"/>, every look reads that run. Given only
+    /// <paramref name="commit"/>, a look lists the commit's runs newest first, one to a page, until
+    /// one appears — right after a push there may be none yet — and from then on reads that run by
+    /// its uuid, so a run started later cannot change what is being waited for. A look is one
+    /// request either way: the list's field set is the run's own, so the look that finds the run
+    /// already has all of it.
+    /// </remarks>
+    /// <param name="workspace">Workspace URL segment.</param>
+    /// <param name="repositorySlug">Repository slug.</param>
+    /// <param name="pipeline">The run to follow, by build number or uuid; <see langword="null"/> to find it by <paramref name="commit"/>.</param>
+    /// <param name="commit">The commit whose newest run to follow when <paramref name="pipeline"/> is <see langword="null"/>.</param>
+    /// <param name="isSettled">Whether a run, as read, needs no more waiting.</param>
+    /// <param name="pollDelays">The wait after each look but the last, and so how many looks there are.</param>
+    /// <param name="onWaiting">Called after every look that found the run unsettled, before the wait.</param>
+    /// <param name="cancellationToken">Cancellation.</param>
+    internal async Task<PipelineWaitOutcome> WaitForPipelineAsync(
+        string workspace,
+        string repositorySlug,
+        string? pipeline,
+        string? commit,
+        Func<PipelineDto, bool> isSettled,
+        IReadOnlyList<TimeSpan> pollDelays,
+        Action<PipelineWait>? onWaiting = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(isSettled);
+        ArgumentNullException.ThrowIfNull(pollDelays);
+
+        var id = pipeline;
+
+        for (var attempt = 0; ; attempt++)
+        {
+            PipelineDto? run;
+
+            if (id is not null)
+            {
+                run = await GetPipelineAsync(workspace, repositorySlug, id, cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                var newest = await ListPipelinesAsync(
+                        workspace, repositorySlug, commit: commit, pageSize: 1, cancellationToken: cancellationToken)
+                    .ConfigureAwait(false);
+
+                run = newest.Items.Count > 0 ? newest.Items[0] : null;
+                id = run?.Uuid ?? run?.BuildNumber?.ToString(CultureInfo.InvariantCulture);
+            }
+
+            if (run is not null && isSettled(run))
+            {
+                return new PipelineWaitOutcome { Pipeline = run, PipelineId = id, Settled = true };
+            }
+
+            if (attempt == pollDelays.Count)
+            {
+                return new PipelineWaitOutcome { Pipeline = run, PipelineId = id };
+            }
+
+            onWaiting?.Invoke(new PipelineWait(attempt + 1, pollDelays.Count, run));
+
+            await Task.Delay(pollDelays[attempt], _timeProvider, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
     /// Fetches a pipeline step's log and reduces it on the way past, so the whole file is never
     /// held in memory.
     /// </summary>
@@ -1054,8 +1133,8 @@ internal sealed class BitbucketApiClient : IDisposable
         DeleteReviewStateAsync(workspace, repositorySlug, pullRequestId, "request-changes", cancellationToken);
 
     /// <summary>
-    /// Merges the pull request, following the merge for up to <see cref="MergeTaskPollDelays"/> when
-    /// Bitbucket turns it into a task.
+    /// Merges the pull request, following the merge for as long as <paramref name="pollDelays"/>
+    /// lasts when Bitbucket turns it into a task.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -1077,6 +1156,10 @@ internal sealed class BitbucketApiClient : IDisposable
     /// <param name="pullRequestId">The pull request number.</param>
     /// <param name="body">Strategy, message and branch handling.</param>
     /// <param name="onWaiting">Called after every look at the task that found it unfinished.</param>
+    /// <param name="pollDelays">
+    /// The wait before each look at the task, and so how many looks there are. Omit for
+    /// <see cref="MergeTaskPollDelays"/>.
+    /// </param>
     /// <param name="cancellationToken">Cancellation.</param>
     internal async Task<MergeOutcome> MergeAsync(
         string workspace,
@@ -1084,9 +1167,12 @@ internal sealed class BitbucketApiClient : IDisposable
         int pullRequestId,
         MergeRequest body,
         Action<MergeWait>? onWaiting = null,
+        IReadOnlyList<TimeSpan>? pollDelays = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(body);
+
+        pollDelays ??= MergeTaskPollDelays;
 
         var url = PullRequest(workspace, repositorySlug, pullRequestId)
             .Segment("merge")
@@ -1130,9 +1216,9 @@ internal sealed class BitbucketApiClient : IDisposable
 
         var inMergeQueue = false;
 
-        for (var attempt = 0; attempt < MergeTaskPollDelays.Length; attempt++)
+        for (var attempt = 0; attempt < pollDelays.Count; attempt++)
         {
-            await Task.Delay(MergeTaskPollDelays[attempt], _timeProvider, cancellationToken).ConfigureAwait(false);
+            await Task.Delay(pollDelays[attempt], _timeProvider, cancellationToken).ConfigureAwait(false);
 
             var status = await GetMergeTaskStatusAsync(workspace, repositorySlug, pullRequestId, taskId, cancellationToken)
                 .ConfigureAwait(false);
@@ -1153,7 +1239,7 @@ internal sealed class BitbucketApiClient : IDisposable
             }
 
             inMergeQueue = status.InMergeQueue;
-            onWaiting?.Invoke(new MergeWait(attempt + 1, MergeTaskPollDelays.Length, inMergeQueue));
+            onWaiting?.Invoke(new MergeWait(attempt + 1, pollDelays.Count, inMergeQueue));
         }
 
         return new MergeOutcome { TaskId = taskId, InMergeQueue = inMergeQueue };

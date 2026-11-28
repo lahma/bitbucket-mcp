@@ -83,6 +83,8 @@
 
   <ItemGroup>
     <PackageReference Include="ModelContextProtocol" />
+    <!-- D28: waitForPipeline and mergePullRequest as MCP tasks the client polls itself. -->
+    <PackageReference Include="ModelContextProtocol.Extensions.Tasks" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
     <PackageReference Include="Microsoft.Extensions.Logging.Console" />
     <!-- DPAPI for the token cache. Windows-only code path, guarded by OperatingSystem.IsWindows(). -->

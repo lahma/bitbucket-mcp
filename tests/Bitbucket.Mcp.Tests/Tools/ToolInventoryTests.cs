@@ -4,6 +4,7 @@ using Bitbucket.Mcp.Configuration;
 using Bitbucket.Mcp.Http;
 
 using ModelContextProtocol;
+using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 
 // NUnit has a DescriptionAttribute of its own; the one tools carry is the ComponentModel one.
@@ -61,6 +62,7 @@ public class ToolInventoryTests
         "updatePullRequest",
         "updatePullRequestComment",
         "updatePullRequestTask",
+        "waitForPipeline",
     ];
 
     /// <summary>
@@ -72,16 +74,17 @@ public class ToolInventoryTests
         typeof(BitbucketApiClient),
         typeof(BitbucketMcpOptions),
         typeof(IProgress<ProgressNotificationValue>),
+        typeof(RequestContext<CallToolRequestParams>),
         typeof(CancellationToken),
     ];
 
     [Test]
-    public void ExactlyTwentyTwoToolsAreDeclaredAcrossTheThreeToolClasses()
+    public void ExactlyTwentyThreeToolsAreDeclaredAcrossTheThreeToolClasses()
     {
         Assert.That(ToolTestHost.ToolTypes.Count, Is.EqualTo(3));
         Assert.That(ToolTestHost.ToolMethods.Count, Is.EqualTo(ExpectedToolNames.Length));
         Assert.That(ToolTestHost.Tools.Count, Is.EqualTo(ExpectedToolNames.Length));
-        Assert.That(ExpectedToolNames.Length, Is.EqualTo(22));
+        Assert.That(ExpectedToolNames.Length, Is.EqualTo(23));
     }
 
     [Test]
@@ -114,6 +117,7 @@ public class ToolInventoryTests
     [TestCase("getPipeline", "Get pipeline")]
     [TestCase("getPipelineStepLog", "Get pipeline step log")]
     [TestCase("listCodeInsights", "List code insights")]
+    [TestCase("waitForPipeline", "Wait for pipeline")]
     public void TitleIsTheOneThePlanSpecifies(string name, string expectedTitle)
     {
         var tool = ToolTestHost.Find(name).ProtocolTool;
@@ -139,6 +143,7 @@ public class ToolInventoryTests
     [TestCase("getPipeline", true, null, true, true)]
     [TestCase("getPipelineStepLog", true, null, true, true)]
     [TestCase("listCodeInsights", true, null, true, true)]
+    [TestCase("waitForPipeline", true, null, true, true)]
     [TestCase("createPullRequest", false, false, false, true)]
     [TestCase("addPullRequestComment", false, false, false, true)]
     [TestCase("addPullRequestTask", false, false, false, true)]

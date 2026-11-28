@@ -85,6 +85,7 @@ partial class Build : FalloutBuild,
         "getPipeline",
         "getPipelineStepLog",
         "listCodeInsights",
+        "waitForPipeline",
     ];
 
     /// <summary>
@@ -347,9 +348,10 @@ partial class Build : FalloutBuild,
     /// <remarks>
     /// The 2025-06-18 exchange opens with <c>initialize</c>, as every client before 2026-07-28 does:
     /// the server has to give its own name and exactly <see cref="ExpectedToolNames"/>. The
-    /// 2026-07-28 exchange has no handshake, and is the revision Claude Code loads MCP skills over
-    /// (D26): <c>server/discover</c> has to declare the Skills extension and the resources
-    /// capability, <c>tools/list</c> the same tools, <c>skills/list</c> the shipped skill, and a
+    /// 2026-07-28 exchange has no handshake, and is the revision Claude Code loads MCP skills and runs
+    /// MCP tasks over: <c>server/discover</c> has to declare the Skills (D26) and Tasks (D28)
+    /// extensions and the resources capability, <c>tools/list</c> the same tools, <c>waitForPipeline</c>
+    /// among them, <c>skills/list</c> the shipped skill, and a
     /// <c>tools/call</c> with a mis-cased argument has to be refused by name (D24) - the one call that
     /// needs no credentials, because it is answered before any tool runs.
     /// </remarks>
@@ -374,9 +376,10 @@ partial class Build : FalloutBuild,
         var capabilities = discover.GetProperty("capabilities");
         Assert.True(capabilities.TryGetProperty("resources", out _) &&
                     capabilities.TryGetProperty("extensions", out var extensions) &&
-                    extensions.TryGetProperty(SkillsExtension, out _),
-            $"server/discover declared {capabilities.GetRawText()}, expected the resources capability and the " +
-            $"{SkillsExtension} extension (D26)");
+                    extensions.TryGetProperty(SkillsExtension, out _) &&
+                    extensions.TryGetProperty(TasksExtension, out _),
+            $"server/discover declared {capabilities.GetRawText()}, expected the resources capability, the " +
+            $"{SkillsExtension} extension (D26) and the {TasksExtension} extension (D28)");
 
         var perRequestToolsList = $"tools/list ({PerRequestRevision})";
         var perRequestTools = AssertToolNames(Result(perRequest, PerRequestToolsListId, perRequestToolsList), perRequestToolsList);
@@ -445,6 +448,7 @@ partial class Build : FalloutBuild,
     const string PerRequestRevision = "2026-07-28";
 
     const string SkillsExtension = "io.modelcontextprotocol/skills";
+    const string TasksExtension = "io.modelcontextprotocol/tasks";
     const string SkillName = "bitbucket-pull-requests";
     const string SkillUri = $"skill://{SkillName}/SKILL.md";
 
