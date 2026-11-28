@@ -1,0 +1,7 @@
+{
+  "_fixture": "SYNTHETIC — a 404 for a revision the repository does not have, in Bitbucket's documented error envelope. Not captured from a live account.",
+  "type": "error",
+  "error": {
+    "message": "Commit not found"
+  }
+}

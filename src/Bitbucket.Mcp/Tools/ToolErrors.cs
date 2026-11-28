@@ -391,6 +391,31 @@ internal static class ToolErrors
         return message.ToString();
     }
 
+    /// <summary>
+    /// The 404 of a range whose starting commit the repository does not have — the one 404 whose
+    /// likely cause is not a slug, so it does not get <see cref="NotFound"/>'s advice about slugs.
+    /// </summary>
+    /// <param name="exception">Bitbucket's answer.</param>
+    /// <param name="sinceCommit">The commit the caller asked to diff from.</param>
+    /// <param name="repository">The <c>workspace/slug</c> the range was looked up in.</param>
+    internal static McpException SinceCommitNotFound(BitbucketApiException exception, string sinceCommit, string repository)
+    {
+        ArgumentNullException.ThrowIfNull(exception);
+
+        var message = new StringBuilder()
+            .Append("sinceCommit ").Append(sinceCommit).Append(" is not a commit of ").Append(repository)
+            .Append(" (404 Not Found).");
+
+        Append(message, Detail(exception));
+
+        message
+            .Append("\nThe hash may be mistyped, or a force-push replaced the commits it named and Bitbucket no ")
+            .Append("longer has it. Omit sinceCommit to review the whole pull request instead; the sourceCommit ")
+            .Append("getPullRequest reports is the sinceCommit of the next re-review.");
+
+        return new McpException(message.ToString(), exception);
+    }
+
     private static string Conflict(string? detail)
     {
         var message = new StringBuilder("Bitbucket reported a conflict (409).");

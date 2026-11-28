@@ -1,0 +1,15 @@
+{
+  "_fixture": "SYNTHETIC — shaped like http-diffstat-page.json for GET /2.0/repositories/{workspace}/{slug}/diffstat/{spec}?topic=false with FieldSets.DiffStat. Not captured from a live account.",
+  "size": 2,
+  "pagelen": 1,
+  "next": "https://api.bitbucket.org/2.0/repositories/acme/widgets/diffstat/9f8e7d6c5b4a..1a2b3c4d5e6f?topic=false&fields=next%2Csize%2Cvalues.status&page=2&pagelen=1",
+  "values": [
+    {
+      "status": "modified",
+      "lines_added": 1,
+      "lines_removed": 1,
+      "old": { "path": "src/Widget.cs" },
+      "new": { "path": "src/Widget.cs" }
+    }
+  ]
+}

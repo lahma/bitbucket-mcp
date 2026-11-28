@@ -55,6 +55,21 @@ internal static class FieldSets
         "participants.user.display_name,participants.user.uuid,participants.user.nickname";
 
     /// <summary>
+    /// <c>GET /pullrequests/{id}</c> for a diff since a commit — fills the part of
+    /// <c>PullRequestDto</c> that range needs: where the source branch stands, the repository that
+    /// holds it (a fork, for a pull request from one), and the destination branch a hint can name.
+    /// Not paginated, so no <c>next</c>.
+    /// </summary>
+    internal const string PullRequestSource =
+        "source.commit.hash,source.repository.full_name,destination.branch.name";
+
+    /// <summary>
+    /// <c>GET /merge-base/{spec}</c> — fills <c>CommitRefDto</c>. Only the hash is read: it is
+    /// compared with the two ends of the range. Not paginated, so no <c>next</c>.
+    /// </summary>
+    internal const string MergeBase = "hash";
+
+    /// <summary>
     /// <c>GET /pullrequests/{id}/comments</c> — fills <c>CommentDto</c>. <c>deleted</c> is
     /// requested because deleted comments are still returned and have to be filtered out.
     /// </summary>

@@ -442,7 +442,7 @@ internal static class ToolDefaults
         return braced;
     }
 
-    /// <summary>Validates a commit hash argument.</summary>
+    /// <summary>Validates a required commit hash argument.</summary>
     internal static string RequireCommit(string? commit)
     {
         if (string.IsNullOrWhiteSpace(commit))
@@ -452,13 +452,26 @@ internal static class ToolDefaults
                 + "sourceCommit, and getPipeline as commitHash.");
         }
 
+        return CheckCommit(commit, nameof(commit));
+    }
+
+    /// <summary>Validates an optional commit hash argument.</summary>
+    /// <param name="commit">The value the caller passed.</param>
+    /// <param name="parameter">The tool parameter it came from, for the message.</param>
+    /// <returns><see langword="null"/> when the caller did not pass one.</returns>
+    /// <exception cref="McpException">The value is not 7 to 40 hexadecimal characters.</exception>
+    internal static string? ResolveCommit(string? commit, string parameter) =>
+        string.IsNullOrWhiteSpace(commit) ? null : CheckCommit(commit, parameter);
+
+    private static string CheckCommit(string commit, string parameter)
+    {
         var value = commit.Trim();
 
         if (value.Length is < 7 or > 40 || !value.All(char.IsAsciiHexDigit))
         {
             throw new McpException(
-                $"'{commit}' is not a commit hash. Pass 7 to 40 hexadecimal characters — a branch name or a "
-                + "tag is not accepted here.");
+                $"{parameter} '{commit}' is not a commit hash. Pass 7 to 40 hexadecimal characters — a branch "
+                + "name or a tag is not accepted here.");
         }
 
         return value;

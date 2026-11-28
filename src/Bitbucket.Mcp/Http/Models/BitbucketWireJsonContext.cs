@@ -43,6 +43,7 @@ namespace Bitbucket.Mcp.Http.Models;
 
 // Single-object responses.
 [JsonSerializable(typeof(PullRequestDto))]
+[JsonSerializable(typeof(CommitRefDto))]
 [JsonSerializable(typeof(PullRequestSummaryDto))]
 [JsonSerializable(typeof(AccountDto))]
 [JsonSerializable(typeof(ParticipantDto))]

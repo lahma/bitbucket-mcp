@@ -46,7 +46,9 @@ what neither can: the order the calls go in, and what to do when one of them fai
    first — calling twice makes two tasks.
 8. `setPullRequestReviewStatus` — `APPROVED`, `CHANGES_REQUESTED`, or `UNAPPROVED` to withdraw
    both. It moves your own stance and nobody else's; `comment` posts the reasoning in the same
-   call.
+   call. Name the `sourceCommit` you reviewed in it ("Reviewed at `3f9a1c2`"): Bitbucket keeps no
+   record of which commit a review saw, and that line is how a later session finds where to
+   re-review from.
 
 Coming back to a review you already left:
 
@@ -55,7 +57,16 @@ Coming back to a review you already left:
 - `updatePullRequestTask` with `state="RESOLVED"` ticks a task off. `resolvePullRequestComment`
   marks the thread resolved. Do both — they are separate counters, and a repository can gate on
   either.
-- `getPullRequestDiff` again with the same `paths` to see what the author actually changed.
+- `getPullRequestDiff` with `sinceCommit` — the `sourceCommit` you reviewed, from your own review
+  comment if this session did not see it — for only what changed since: the same two steps, no
+  `paths` for the files and then `paths` for their diffs. `range.to` is the `sinceCommit` of the
+  round after. With the branch checked out, `git diff <sinceCommit> origin/<sourceBranch>` is the
+  same answer for free.
+- A `range.hint` saying `sinceCommit` is not an ancestor means the branch was rebased or
+  force-pushed: the diff then also holds what the new base brought in, so check a change that
+  surprises you against the whole pull request's diff before putting it to the author. A
+  `sinceCommit` the force-push discarded is refused with a 404; review the whole pull request
+  again.
 - A comment of yours that was wrong, posted twice or put on the wrong line: `updatePullRequestComment`
   with `content` to correct it, or `delete=true` to withdraw it — not a second comment below the
   first. An edited inline comment keeps its line; to move it, delete it and add it again.

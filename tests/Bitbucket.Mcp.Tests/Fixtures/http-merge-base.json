@@ -1,0 +1,5 @@
+{
+  "_fixture": "SYNTHETIC — shaped after the OpenAPI document's commit object for GET /2.0/repositories/{workspace}/{slug}/merge-base/{revspec}?fields=hash. Not captured from a live account.",
+  "type": "commit",
+  "hash": "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b"
+}

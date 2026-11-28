@@ -554,6 +554,121 @@ public class BitbucketApiClientTests
         Assert.That(stub.Requests[1].Headers["Accept"], Is.EqualTo("text/plain"));
     }
 
+    // ---------------------------------------------------------- commit ranges
+
+    /// <summary>
+    /// A range is written newer side first, which is Bitbucket's order and the reverse of git's.
+    /// </summary>
+    [Test]
+    public void ACommitRangeIsSpelledNewerSideFirst()
+    {
+        var range = new CommitRange(From: "1a2b3c4d", To: "9f8e7d6c");
+
+        Assert.That(range.Spec, Is.EqualTo("9f8e7d6c..1a2b3c4d"));
+    }
+
+    [Test]
+    public async Task GetRangeDiffStatAsksForThePlainTwoCommitDiff()
+    {
+        using var stub = new StubHttpMessageHandler();
+        stub.EnqueueJson(HttpFixtures.Read("http-diffstat-range.json"));
+
+        using var client = CreateClient(stub);
+
+        var page = await client.GetDiffStatAsync(
+            Workspace,
+            Repository,
+            new CommitRange(From: "1a2b3c4d5e6f", To: "9f8e7d6c5b4a"),
+            pageSize: 1,
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        var request = Expect.Single(stub.Requests);
+
+        Assert.That(RequestUrl.Path(request.Uri), Is.EqualTo("/2.0/repositories/acme/widget-api/diffstat/9f8e7d6c5b4a..1a2b3c4d5e6f"));
+
+        // topic=false is what makes it the two commits' own diff. Bitbucket's default, true, diffs
+        // the newer one against its merge base with the older — which for an older commit that is
+        // not an ancestor is not the change between them at all.
+        Assert.That(RequestUrl.QueryValue(request.Uri, "topic"), Is.EqualTo("false"));
+        Assert.That(RequestUrl.QueryValue(request.Uri, "fields"), Is.EqualTo(FieldSets.DiffStat));
+        Assert.That(RequestUrl.QueryValue(request.Uri, "pagelen"), Is.EqualTo("1"));
+
+        Assert.That(page.Items[0].New?.Path, Is.EqualTo("src/Widget.cs"));
+        Assert.That(page.NextCursor, Is.Not.Null);
+    }
+
+    [Test]
+    public async Task GetRangeDiffAsksForTextOfThePlainTwoCommitDiff()
+    {
+        const string Diff = "diff --git a/src/A.cs b/src/A.cs\n--- a/src/A.cs\n+++ b/src/A.cs\n@@ -1 +1 @@\n-old\n+new\n";
+
+        using var stub = new StubHttpMessageHandler();
+        stub.Enqueue(HttpStatusCode.OK, Diff, "text/plain");
+
+        using var client = CreateClient(stub);
+
+        var diff = await client.GetDiffAsync(
+            Workspace,
+            Repository,
+            new CommitRange(From: "1a2b3c4d5e6f", To: "9f8e7d6c5b4a"),
+            paths: DiffPaths,
+            contextLines: 3,
+            ignoreWhitespace: false,
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        var request = Expect.Single(stub.Requests);
+
+        Assert.That(diff, Is.EqualTo(Diff));
+        Assert.That(RequestUrl.Path(request.Uri), Is.EqualTo("/2.0/repositories/acme/widget-api/diff/9f8e7d6c5b4a..1a2b3c4d5e6f"));
+        Assert.That(RequestUrl.QueryValues(request.Uri, "path"), Is.EqualTo(DiffPaths));
+        Assert.That(RequestUrl.QueryValue(request.Uri, "topic"), Is.EqualTo("false"));
+        Assert.That(RequestUrl.QueryValue(request.Uri, "context"), Is.EqualTo("3"));
+        Assert.That(RequestUrl.QueryValue(request.Uri, "ignore_whitespace"), Is.EqualTo("false"));
+        Assert.That(request.Headers["Accept"], Is.EqualTo("text/plain"));
+    }
+
+    [Test]
+    public async Task GetMergeBaseAsksForTheHashAlone()
+    {
+        using var stub = new StubHttpMessageHandler();
+        stub.EnqueueJson(HttpFixtures.Read("http-merge-base.json"));
+
+        using var client = CreateClient(stub);
+
+        var mergeBase = await client.GetMergeBaseAsync(
+            Workspace,
+            Repository,
+            new CommitRange(From: "1a2b3c4d5e6f", To: "9f8e7d6c5b4a"),
+            TestContext.CurrentContext.CancellationToken);
+
+        var request = Expect.Single(stub.Requests);
+
+        Assert.That(RequestUrl.Path(request.Uri), Is.EqualTo("/2.0/repositories/acme/widget-api/merge-base/9f8e7d6c5b4a..1a2b3c4d5e6f"));
+        Assert.That(RequestUrl.QueryValue(request.Uri, "fields"), Is.EqualTo(FieldSets.MergeBase));
+        Assert.That(mergeBase.Hash, Is.EqualTo("1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b"));
+    }
+
+    [Test]
+    public async Task GetPullRequestSourceAsksForTheSourceAndNothingElse()
+    {
+        using var stub = new StubHttpMessageHandler();
+        stub.EnqueueJson(HttpFixtures.Read("http-pullrequest-detail.json"));
+
+        using var client = CreateClient(stub);
+
+        var pullRequest = await client.GetPullRequestSourceAsync(
+            Workspace,
+            Repository,
+            412,
+            TestContext.CurrentContext.CancellationToken);
+
+        var request = Expect.Single(stub.Requests);
+
+        Assert.That(RequestUrl.Path(request.Uri), Is.EqualTo("/2.0/repositories/acme/widget-api/pullrequests/412"));
+        Assert.That(RequestUrl.QueryValue(request.Uri, "fields"), Is.EqualTo(FieldSets.PullRequestSource));
+        Assert.That(pullRequest.Source?.Commit?.Hash, Is.Not.Null);
+    }
+
     // --------------------------------------------------------------- comments
 
     [Test]

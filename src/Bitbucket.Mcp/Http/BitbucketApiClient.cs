@@ -224,21 +224,23 @@ internal sealed class BitbucketApiClient : IDisposable
     }
 
     /// <summary>Fetches one pull request in full.</summary>
-    internal async Task<PullRequestDto> GetPullRequestAsync(
+    internal Task<PullRequestDto> GetPullRequestAsync(
         string workspace,
         string repositorySlug,
         int pullRequestId,
-        CancellationToken cancellationToken = default)
-    {
-        var url = PullRequest(workspace, repositorySlug, pullRequestId)
-            .Query("fields", FieldSets.PullRequestDetail)
-            .Build();
+        CancellationToken cancellationToken = default) =>
+        GetPullRequestAsync(workspace, repositorySlug, pullRequestId, FieldSets.PullRequestDetail, cancellationToken);
 
-        using var request = new HttpRequestMessage(HttpMethod.Get, url);
-
-        return await SendJsonAsync(request, BitbucketWireJsonContext.Default.PullRequestDto, cancellationToken)
-            .ConfigureAwait(false);
-    }
+    /// <summary>
+    /// Fetches only where a pull request's source branch stands, and the repository that holds it:
+    /// what a diff since an earlier commit needs, and nothing else.
+    /// </summary>
+    internal Task<PullRequestDto> GetPullRequestSourceAsync(
+        string workspace,
+        string repositorySlug,
+        int pullRequestId,
+        CancellationToken cancellationToken = default) =>
+        GetPullRequestAsync(workspace, repositorySlug, pullRequestId, FieldSets.PullRequestSource, cancellationToken);
 
     /// <summary>
     /// Lists the files a pull request touches, with per-file line counts. Always the first call of
@@ -246,23 +248,56 @@ internal sealed class BitbucketApiClient : IDisposable
     /// answers <c>555</c>.
     /// </summary>
     /// <exception cref="InvalidCursorException"><paramref name="cursor"/> did not decode to an API URL.</exception>
-    internal async Task<Page<DiffStatEntryDto>> GetDiffStatAsync(
+    internal Task<Page<DiffStatEntryDto>> GetDiffStatAsync(
         string workspace,
         string repositorySlug,
         int pullRequestId,
         int? pageSize = null,
         string? cursor = null,
+        CancellationToken cancellationToken = default) =>
+        GetDiffStatAsync(
+            PullRequest(workspace, repositorySlug, pullRequestId).Segment("diffstat"),
+            pageSize,
+            cursor,
+            cancellationToken);
+
+    /// <summary>
+    /// Lists the files that differ between two commits, with per-file line counts — the diffstat of
+    /// <paramref name="range"/> alone, whatever the branches around it did.
+    /// </summary>
+    /// <exception cref="InvalidCursorException"><paramref name="cursor"/> did not decode to an API URL.</exception>
+    internal Task<Page<DiffStatEntryDto>> GetDiffStatAsync(
+        string workspace,
+        string repositorySlug,
+        CommitRange range,
+        int? pageSize = null,
+        string? cursor = null,
+        CancellationToken cancellationToken = default) =>
+        GetDiffStatAsync(
+            Range(workspace, repositorySlug, "diffstat", range),
+            pageSize,
+            cursor,
+            cancellationToken);
+
+    /// <summary>
+    /// Asks for the best common ancestor of a range's two commits, which is
+    /// <see cref="CommitRange.From"/> itself when the range only moves forward.
+    /// </summary>
+    internal async Task<CommitRefDto> GetMergeBaseAsync(
+        string workspace,
+        string repositorySlug,
+        CommitRange range,
         CancellationToken cancellationToken = default)
     {
-        var url = cursor is not null
-            ? DecodeCursor(cursor)
-            : PullRequest(workspace, repositorySlug, pullRequestId)
-                .Segment("diffstat")
-                .Query("fields", FieldSets.DiffStat)
-                .Query("pagelen", ClampPageSize(pageSize))
-                .Build();
+        var url = BitbucketRequestBuilder.Repository(workspace, repositorySlug)
+            .Segment("merge-base")
+            .Segment(range.Spec)
+            .Query("fields", FieldSets.MergeBase)
+            .Build();
 
-        return await GetPageAsync(url, BitbucketWireJsonContext.Default.DiffStatEntryPage, cancellationToken)
+        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+
+        return await SendJsonAsync(request, BitbucketWireJsonContext.Default.CommitRefDto, cancellationToken)
             .ConfigureAwait(false);
     }
 
@@ -281,17 +316,50 @@ internal sealed class BitbucketApiClient : IDisposable
     /// <param name="ignoreWhitespace">Whether to ignore whitespace-only changes.</param>
     /// <param name="cancellationToken">Cancellation.</param>
     /// <returns>The diff as text; never JSON.</returns>
-    internal async Task<string> GetDiffAsync(
+    internal Task<string> GetDiffAsync(
         string workspace,
         string repositorySlug,
         int pullRequestId,
         IReadOnlyList<string>? paths = null,
         int? contextLines = null,
         bool? ignoreWhitespace = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        GetDiffAsync(
+            PullRequest(workspace, repositorySlug, pullRequestId).Segment("diff"),
+            paths,
+            contextLines,
+            ignoreWhitespace,
+            cancellationToken);
+
+    /// <summary>
+    /// Fetches the raw unified diff between two commits, optionally narrowed to specific files —
+    /// <paramref name="range"/>'s own diff, as <c>git diff</c> of the same two commits shows it.
+    /// </summary>
+    /// <returns>The diff as text; never JSON.</returns>
+    internal Task<string> GetDiffAsync(
+        string workspace,
+        string repositorySlug,
+        CommitRange range,
+        IReadOnlyList<string>? paths = null,
+        int? contextLines = null,
+        bool? ignoreWhitespace = null,
+        CancellationToken cancellationToken = default) =>
+        GetDiffAsync(
+            Range(workspace, repositorySlug, "diff", range),
+            paths,
+            contextLines,
+            ignoreWhitespace,
+            cancellationToken);
+
+    /// <summary>The shared body of both diff reads: the file selection, the options, the text.</summary>
+    private async Task<string> GetDiffAsync(
+        BitbucketRequestBuilder endpoint,
+        IReadOnlyList<string>? paths,
+        int? contextLines,
+        bool? ignoreWhitespace,
+        CancellationToken cancellationToken)
     {
-        var url = PullRequest(workspace, repositorySlug, pullRequestId)
-            .Segment("diff")
+        var url = endpoint
             .QueryEach("path", paths)
             .Query("context", contextLines)
             .Query("ignore_whitespace", ignoreWhitespace)
@@ -1188,6 +1256,56 @@ internal sealed class BitbucketApiClient : IDisposable
         BitbucketRequestBuilder.Repository(workspace, repositorySlug)
             .Segment("pullrequests")
             .Segment(pullRequestId);
+
+    /// <summary>
+    /// Builder for a repository endpoint over two commits: <c>diff</c> or <c>diffstat</c>, as a
+    /// plain diff between them.
+    /// </summary>
+    /// <remarks>
+    /// <c>topic=false</c> is the whole point. Bitbucket's default, <c>true</c>, is the pull request
+    /// view: the newer commit against its merge base with the older one, so after a rebase it
+    /// leaves out every change the older commit had that the newer one dropped.
+    /// </remarks>
+    private static BitbucketRequestBuilder Range(string workspace, string repositorySlug, string endpoint, CommitRange range) =>
+        BitbucketRequestBuilder.Repository(workspace, repositorySlug)
+            .Segment(endpoint)
+            .Segment(range.Spec)
+            .Query("topic", false);
+
+    private async Task<PullRequestDto> GetPullRequestAsync(
+        string workspace,
+        string repositorySlug,
+        int pullRequestId,
+        string fields,
+        CancellationToken cancellationToken)
+    {
+        var url = PullRequest(workspace, repositorySlug, pullRequestId)
+            .Query("fields", fields)
+            .Build();
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+
+        return await SendJsonAsync(request, BitbucketWireJsonContext.Default.PullRequestDto, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>The shared body of both diffstat reads: one page of an endpoint, or the page a cursor names.</summary>
+    private async Task<Page<DiffStatEntryDto>> GetDiffStatAsync(
+        BitbucketRequestBuilder endpoint,
+        int? pageSize,
+        string? cursor,
+        CancellationToken cancellationToken)
+    {
+        var url = cursor is not null
+            ? DecodeCursor(cursor)
+            : endpoint
+                .Query("fields", FieldSets.DiffStat)
+                .Query("pagelen", ClampPageSize(pageSize))
+                .Build();
+
+        return await GetPageAsync(url, BitbucketWireJsonContext.Default.DiffStatEntryPage, cancellationToken)
+            .ConfigureAwait(false);
+    }
 
     private static BitbucketRequestBuilder Comment(
         string workspace,
