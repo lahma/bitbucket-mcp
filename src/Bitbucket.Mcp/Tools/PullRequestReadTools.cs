@@ -1,8 +1,11 @@
 using System.ComponentModel;
+using System.Globalization;
+using System.Net;
 
 using Bitbucket.Mcp.Configuration;
 using Bitbucket.Mcp.Diffs;
 using Bitbucket.Mcp.Http;
+using Bitbucket.Mcp.Http.Models;
 using Bitbucket.Mcp.Tools.Models;
 
 using ModelContextProtocol;
@@ -176,6 +179,8 @@ internal sealed class PullRequestReadTools
         string? mode = null,
         [Description("Repository-relative paths to fetch, spelled exactly as diffstat reported them. Supplying them selects mode=\"diff\" on its own. Omitting them in diff mode asks for the whole diff, which is what fails on a large pull request.")]
         string[]? paths = null,
+        [Description("For a re-review: a commit hash (7-40 hex), usually the sourceCommit of the last review. Diffs from it to the pull request's current source commit instead of the whole pull request, in either mode.")]
+        string? sinceCommit = null,
         [Description("Unchanged context lines to show around each hunk. Only used by mode=\"diff\". Defaults to 3.")]
         int contextLines = ToolDefaults.DefaultContextLines,
         [Description("Ignore whitespace-only changes. Only used by mode=\"diff\". Defaults to false.")]
@@ -195,11 +200,31 @@ internal sealed class PullRequestReadTools
 
         var cleanedPaths = ToolDefaults.CleanList(paths);
         var resolvedMode = ResolveDiffMode(ToolDefaults.ResolveDiffMode(mode), cleanedPaths, maxLinesPerFile, cursor);
+        var since = ToolDefaults.ResolveCommit(sinceCommit, nameof(sinceCommit));
 
         var context = new ToolCallContext("getPullRequestDiff", resolvedWorkspace, slug, id);
 
         return await ToolErrors.ExecuteAsync(context, async () =>
         {
+            // A cursor already encodes its range, so the page it names is read like any other.
+            if (since is not null && cursor is null)
+            {
+                return await GetDiffSinceAsync(
+                        client,
+                        options,
+                        resolvedWorkspace,
+                        slug,
+                        id,
+                        since,
+                        resolvedMode,
+                        cleanedPaths,
+                        contextLines,
+                        ignoreWhitespace,
+                        maxLinesPerFile,
+                        cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
             if (string.Equals(resolvedMode, ToolDefaults.DiffModeDiffStat, StringComparison.Ordinal))
             {
                 var page = await client.GetDiffStatAsync(
@@ -488,6 +513,143 @@ internal sealed class PullRequestReadTools
             return ResultMapper.Mergeability(checks);
         }).ConfigureAwait(false);
     }
+
+    /// <summary>
+    /// <c>getPullRequestDiff</c> from <paramref name="since"/> to the pull request's source commit:
+    /// the diffstat or the diff of that range alone, in the repository that holds the commits.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Three requests where a whole-pull-request diff costs one: the source commit, which moves with
+    /// every push and so is read rather than remembered; the merge base, which says whether
+    /// <paramref name="since"/> exists and whether the branch only moved forward from it; and the
+    /// range itself. When <paramref name="since"/> is the source commit, the first is enough.
+    /// </para>
+    /// <para>
+    /// The range is a plain diff of the two commits, so it shows the code as it changed between them
+    /// whatever happened to the branch. After a rebase that includes what the new base brought in,
+    /// which is why a <paramref name="since"/> that is not an ancestor still gets its diff, with a
+    /// hint saying so, rather than an error.
+    /// </para>
+    /// </remarks>
+    private static async Task<PullRequestDiffResult> GetDiffSinceAsync(
+        BitbucketApiClient client,
+        BitbucketMcpOptions options,
+        string workspace,
+        string slug,
+        int pullRequestId,
+        string since,
+        string mode,
+        IReadOnlyList<string>? paths,
+        int contextLines,
+        bool ignoreWhitespace,
+        int? maxLinesPerFile,
+        CancellationToken cancellationToken)
+    {
+        var pullRequest = await client.GetPullRequestSourceAsync(workspace, slug, pullRequestId, cancellationToken)
+            .ConfigureAwait(false);
+
+        var head = pullRequest.Source?.Commit?.Hash;
+
+        if (string.IsNullOrEmpty(head))
+        {
+            throw new McpException(string.Create(
+                CultureInfo.InvariantCulture,
+                $"Bitbucket did not report a source commit for pull request #{pullRequestId}, so there is no end to diff sinceCommit to. Omit sinceCommit for the whole pull request's changes."));
+        }
+
+        var (rangeWorkspace, rangeSlug) = SourceRepository(pullRequest, workspace, slug);
+        var range = new CommitRange(since, head);
+
+        if (SameCommit(since, head))
+        {
+            return new PullRequestDiffResult
+            {
+                Mode = mode,
+                Diffstat = string.Equals(mode, ToolDefaults.DiffModeDiffStat, StringComparison.Ordinal) ? new DiffStatResult() : null,
+                Diff = string.Equals(mode, ToolDefaults.DiffModeDiff, StringComparison.Ordinal) ? new DiffResult() : null,
+                Range = new DiffRange
+                {
+                    From = since,
+                    To = head,
+                    Hint = "sinceCommit is the pull request's source commit: nothing has changed since it.",
+                },
+            };
+        }
+
+        CommitRefDto mergeBase;
+
+        try
+        {
+            mergeBase = await client.GetMergeBaseAsync(rangeWorkspace, rangeSlug, range, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (BitbucketApiException exception) when (exception.StatusCode == HttpStatusCode.NotFound)
+        {
+            throw ToolErrors.SinceCommitNotFound(exception, since, $"{rangeWorkspace}/{rangeSlug}");
+        }
+
+        var resultRange = new DiffRange
+        {
+            From = since,
+            To = head,
+            Hint = mergeBase.Hash is { } baseHash && SameCommit(since, baseHash)
+                ? null
+                : $"sinceCommit is not an ancestor of the source commit {head}: the source branch was rebased or " +
+                  "force-pushed since. This is a plain diff of the two commits, so it also holds what the new base " +
+                  $"brought in from {pullRequest.Destination?.Branch?.Name ?? "the destination branch"}. Check a " +
+                  "change against the whole pull request's diff (omit sinceCommit) before attributing it to the author.",
+        };
+
+        if (string.Equals(mode, ToolDefaults.DiffModeDiffStat, StringComparison.Ordinal))
+        {
+            var page = await client.GetDiffStatAsync(rangeWorkspace, rangeSlug, range, pageSize: null, cursor: null, cancellationToken)
+                .ConfigureAwait(false);
+
+            return new PullRequestDiffResult
+            {
+                Mode = ToolDefaults.DiffModeDiffStat,
+                Diffstat = ResultMapper.DiffStat(page),
+                Range = resultRange,
+            };
+        }
+
+        var raw = await client.GetDiffAsync(rangeWorkspace, rangeSlug, range, paths, contextLines, ignoreWhitespace, cancellationToken)
+            .ConfigureAwait(false);
+
+        var truncated = DiffTruncator.Truncate(
+            UnifiedDiffParser.Split(raw),
+            maxLinesPerFile ?? options.MaxLinesPerFile,
+            options.MaxDiffLines,
+            options.MaxDiffChars);
+
+        return new PullRequestDiffResult
+        {
+            Mode = ToolDefaults.DiffModeDiff,
+            Diff = ResultMapper.Diff(truncated, sinceCommit: true),
+            Range = resultRange,
+        };
+    }
+
+    /// <summary>
+    /// The repository that holds a pull request's source commits: its own, or the fork it comes from.
+    /// </summary>
+    private static (string Workspace, string Slug) SourceRepository(PullRequestDto pullRequest, string workspace, string slug)
+    {
+        var fullName = pullRequest.Source?.Repository?.FullName;
+        var separator = fullName?.IndexOf('/', StringComparison.Ordinal) ?? -1;
+
+        if (fullName is null || separator <= 0 || separator == fullName.Length - 1)
+        {
+            return (workspace, slug);
+        }
+
+        return (fullName[..separator], fullName[(separator + 1)..]);
+    }
+
+    /// <summary>Whether two hashes, either of them abbreviated, name the same commit.</summary>
+    private static bool SameCommit(string left, string right) =>
+        left.StartsWith(right, StringComparison.OrdinalIgnoreCase) || right.StartsWith(left, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// Decides which of <c>getPullRequestDiff</c>'s two modes the arguments describe.

@@ -96,7 +96,7 @@ public class ToolSchemaTests
         "repository,pullRequestId")]
     [TestCase(
         "getPullRequestDiff",
-        "repository,pullRequestId,workspace,mode,paths,contextLines,ignoreWhitespace,maxLinesPerFile,cursor",
+        "repository,pullRequestId,workspace,mode,paths,sinceCommit,contextLines,ignoreWhitespace,maxLinesPerFile,cursor",
         "repository,pullRequestId")]
     [TestCase(
         "getPullRequestComments",

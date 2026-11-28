@@ -1,0 +1,4 @@
+{
+  "_fixture": "CAPTURED 2026-11-28, anonymously: GET /2.0/repositories/atlassian/aws-s3-deploy/merge-base/1bdbb7dbe014..fdd0efb?fields=hash. The older commit is an ancestor of the newer, so it is its own merge base — answered in full, from a 7-character spec. Unchanged except for this note.",
+  "hash": "fdd0efb820730333c541a6828dcf06a944d9ae6f"
+}

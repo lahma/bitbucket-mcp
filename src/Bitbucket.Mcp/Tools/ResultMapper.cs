@@ -222,7 +222,12 @@ internal static partial class ResultMapper
     }
 
     /// <summary>Maps a truncated diff, attaching the continuation hint when anything was cut.</summary>
-    internal static DiffResult Diff(TruncatedDiff diff)
+    /// <param name="diff">The truncated diff.</param>
+    /// <param name="sinceCommit">
+    /// Whether the diff spans a range from <c>sinceCommit</c>, which the continuation call has to
+    /// keep: without it, the same paths come back as the whole pull request's diff instead.
+    /// </param>
+    internal static DiffResult Diff(TruncatedDiff diff, bool sinceCommit = false)
     {
         ArgumentNullException.ThrowIfNull(diff);
 
@@ -247,8 +252,9 @@ internal static partial class ResultMapper
             Truncated = diff.Truncated,
             Hint = diff.Truncated
                 ? "Part of this diff was left out; every cut is marked inline in the diff text. To see more, " +
-                  "call getPullRequestDiff again with paths=[\"...\"] naming fewer files and a larger " +
-                  "maxLinesPerFile, or with mode=\"diffstat\" to list every changed file first."
+                  "call getPullRequestDiff again" + (sinceCommit ? ", keeping sinceCommit," : null) +
+                  " with paths=[\"...\"] naming fewer files and a larger maxLinesPerFile, or with " +
+                  "mode=\"diffstat\" to list every changed file first."
                 : null,
         };
     }

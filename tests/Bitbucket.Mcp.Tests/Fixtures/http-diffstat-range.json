@@ -1,0 +1,14 @@
+{
+  "_fixture": "CAPTURED 2026-11-28, anonymously: GET /2.0/repositories/atlassian/aws-s3-deploy/diffstat/1bdbb7dbe014..fdd0efb?topic=false&pagelen=1&fields={FieldSets.DiffStat}. fdd0efb is 1bdbb7dbe014's parent, and the newer side comes first: this is git diff fdd0efb 1bdbb7dbe014. Unchanged except for this note and the indentation.",
+  "values": [
+    {
+      "lines_added": 10,
+      "lines_removed": 0,
+      "status": "added",
+      "old": null,
+      "new": { "path": ".changes/2.1.0.json" }
+    }
+  ],
+  "size": 5,
+  "next": "https://api.bitbucket.org/2.0/repositories/atlassian/aws-s3-deploy/diffstat/1bdbb7dbe014..fdd0efb?topic=false&pagelen=1&fields=next%2Csize%2Cvalues.status%2Cvalues.lines_added%2Cvalues.lines_removed%2Cvalues.old.path%2Cvalues.new.path&page=2"
+}

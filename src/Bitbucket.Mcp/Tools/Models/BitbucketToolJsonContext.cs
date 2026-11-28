@@ -42,6 +42,7 @@ namespace Bitbucket.Mcp.Tools.Models;
 [JsonSerializable(typeof(DiffStatResult))]
 [JsonSerializable(typeof(DiffFileDiff))]
 [JsonSerializable(typeof(DiffResult))]
+[JsonSerializable(typeof(DiffRange))]
 [JsonSerializable(typeof(PullRequestDiffResult))]
 
 // Comment results.

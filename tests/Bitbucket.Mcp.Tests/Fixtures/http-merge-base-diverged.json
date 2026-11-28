@@ -1,0 +1,4 @@
+{
+  "_fixture": "CAPTURED 2026-11-28, anonymously: GET /2.0/repositories/atlassian/aws-s3-deploy/merge-base/2910dbd1b3f2c4632990228310c2bc2d926f701d..6c70799092e481cbe14b409f5ad2b39801f6a027?fields=hash. Neither commit is an ancestor of the other; this is where they diverged. Unchanged except for this note.",
+  "hash": "f300028f7cf938d2db4f394544e70a52b000a1ff"
+}

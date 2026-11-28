@@ -79,7 +79,7 @@ internal sealed class PipelineReadTools
         var resolvedWorkspace = ToolDefaults.ResolveWorkspace(workspace, options);
         var resolvedStatus = ToolDefaults.ResolvePipelineStatus(status);
         var branch = ToolDefaults.ResolveBranchFilter(targetBranch, nameof(targetBranch));
-        var resolvedCommit = string.IsNullOrWhiteSpace(commit) ? null : ToolDefaults.RequireCommit(commit);
+        var resolvedCommit = ToolDefaults.ResolveCommit(commit, nameof(commit));
 
         var context = new ToolCallContext(
             "listPipelines", resolvedWorkspace, slug, Scope: ToolScope.Pipeline, Resource: "this repository's pipelines");

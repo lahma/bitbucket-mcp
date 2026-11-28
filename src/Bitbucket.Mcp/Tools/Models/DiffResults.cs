@@ -78,6 +78,25 @@ internal sealed record DiffResult
     public string? Hint { get; init; }
 }
 
+/// <summary>The two commits a <c>sinceCommit</c> diff spans.</summary>
+internal sealed record DiffRange
+{
+    /// <summary>Where the diff starts: <c>sinceCommit</c>, as given.</summary>
+    public string? From { get; init; }
+
+    /// <summary>
+    /// Where it ends: the pull request's source commit when the call was made — the
+    /// <c>sinceCommit</c> of the next re-review.
+    /// </summary>
+    public string? To { get; init; }
+
+    /// <summary>
+    /// Why the diff may not read as the author's work since <see cref="From"/>: nothing has changed,
+    /// or <see cref="From"/> is not an ancestor of <see cref="To"/>. Absent when it reads as it should.
+    /// </summary>
+    public string? Hint { get; init; }
+}
+
 /// <summary>
 /// The result of <c>getPullRequestDiff</c> in either of its modes.
 /// </summary>
@@ -85,7 +104,9 @@ internal sealed record DiffResult
 /// One tool, two shapes: <see cref="Mode"/> says which one arrived, and exactly one of
 /// <see cref="Diffstat"/> and <see cref="Diff"/> is present (nulls are omitted from the JSON). A
 /// single result type is what lets the tool advertise one output schema while still keeping the
-/// file list and the file contents as the two distinct things they are.
+/// file list and the file contents as the two distinct things they are. <see cref="Range"/> is
+/// present beside either when the call diffed from <c>sinceCommit</c> rather than the whole pull
+/// request.
 /// </remarks>
 internal sealed record PullRequestDiffResult
 {
@@ -97,4 +118,10 @@ internal sealed record PullRequestDiffResult
 
     /// <summary>The file diffs. Present when <see cref="Mode"/> is <c>diff</c>.</summary>
     public DiffResult? Diff { get; init; }
+
+    /// <summary>
+    /// The commits diffed. Present on a first page diffed from <c>sinceCommit</c>; a page a cursor
+    /// continues belongs to the range the first one reported.
+    /// </summary>
+    public DiffRange? Range { get; init; }
 }

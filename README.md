@@ -27,7 +27,7 @@ Bitbucket Data Center is explicitly out of scope.
 |---|---|---|
 | `listPullRequests` | Lists a repository's pull requests, most recently updated first — a summary per pull request (id, title, state, author, branches, `closeSourceBranch`, web URL). Defaults to open ones only; `sourceBranch` answers "does this branch already have a pull request?", `reviewer` "what is waiting on my review?", `destinationBranch` "what goes into `main`?". | read-only, idempotent |
 | `getPullRequest` | Reads one pull request in full: title, description, state, branches, web URL, reviewers and participants with their approvals. | read-only, idempotent |
-| `getPullRequestDiff` | Fetches a pull request's changes: with no arguments it lists the changed files, and passing `paths` returns those files' unified diff. Truncation is always marked inline. | read-only, idempotent |
+| `getPullRequestDiff` | Fetches a pull request's changes: with no arguments it lists the changed files, and passing `paths` returns those files' unified diff. `sinceCommit` narrows either to what changed since a commit already reviewed. Truncation is always marked inline. | read-only, idempotent |
 | `getPullRequestComments` | Lists a pull request's comments — general and inline — oldest first, with deleted comments filtered out; `unresolvedOnly` leaves out the threads already resolved. | read-only, idempotent |
 | `listDefaultReviewers` | Lists the repository's effective default reviewers with their account UUIDs, including the ones inherited from its project. Where reviewer UUIDs come from when there is no pull request to read them off. | read-only, idempotent |
 | `listPullRequestStatuses` | Lists the build statuses reported against a pull request, each with the URL of its run. | read-only, idempotent |
@@ -506,9 +506,23 @@ A review, end to end:
    ```
 
    Affects only the authenticated user's own stance. `UNAPPROVED` withdraws both an approval and a
-   change request.
+   change request. Naming the `sourceCommit` you reviewed in `comment` is what lets a later
+   re-review start from it: Bitbucket records no commit against a review.
 
-8. **Check what blocks the merge, then merge.**
+8. **Re-review only what changed since.**
+
+   ```text
+   getPullRequestDiff { "repository": "my-repo", "pullRequestId": 42, "sinceCommit": "3f9a1c2" }
+   ```
+
+   `sinceCommit` is the `sourceCommit` you reviewed last. The result is the plain diff from it to
+   the pull request's source commit now — the changed files, or with `paths` their diffs, under
+   the same budgets — and its `range` names both ends: `range.to` is the `sinceCommit` of the
+   next round. It needs no checkout, and it still answers after a force-push, as long as Bitbucket
+   still has the old commit. When the branch was rebased, `range.hint` says so: the diff then also
+   holds what the new base brought in.
+
+9. **Check what blocks the merge, then merge.**
 
    ```text
    getPullRequestMergeability { "repository": "my-repo", "pullRequestId": 42 }
@@ -524,33 +538,33 @@ A review, end to end:
    request in its branch's merge queue — waits up to 25 seconds and answers `QUEUED`. A queued merge
    is under way: do not merge again, and follow it with `getPullRequest` until it shows `MERGED`.
 
-9. **When the build is red, find out why.**
+10. **When the build is red, find out why.**
 
-   ```text
-   listPipelines { "repository": "my-repo", "targetBranch": "feature/clamp" }
-   getPipeline   { "repository": "my-repo", "pipeline": "8173" }
-   ```
+    ```text
+    listPipelines { "repository": "my-repo", "targetBranch": "feature/clamp" }
+    getPipeline   { "repository": "my-repo", "pipeline": "8173" }
+    ```
 
-   `getPipeline` returns the run's steps, `failedStepUuid`, and each step's `errorMessage` — which
-   is frequently the whole answer ("the step timed out", "the image could not be pulled") without
-   reading a log at all. When the failed step runs tests, `"includeTestReport": true` adds its
-   test report: how many tests passed, failed, errored and were skipped. Pipelines builds that
-   report from the JUnit-style XML a step leaves in `test-results/`, `test-reports/`,
-   `surefire-reports/`, `failsafe-reports/` or `TestResults/`. It names no tests, so when some
-   failed, the log search below finds them. When neither answers the question, the log is next:
+    `getPipeline` returns the run's steps, `failedStepUuid`, and each step's `errorMessage` — which
+    is frequently the whole answer ("the step timed out", "the image could not be pulled") without
+    reading a log at all. When the failed step runs tests, `"includeTestReport": true` adds its
+    test report: how many tests passed, failed, errored and were skipped. Pipelines builds that
+    report from the JUnit-style XML a step leaves in `test-results/`, `test-reports/`,
+    `surefire-reports/`, `failsafe-reports/` or `TestResults/`. It names no tests, so when some
+    failed, the log search below finds them. When neither answers the question, the log is next:
 
-   ```text
-   getPipelineStepLog {
-     "repository": "my-repo", "pipeline": "8173",
-     "stepUuid": "{951411fa-aa47-472c-80ce-4f4f4899d1b3}"
-   }
-   ```
+    ```text
+    getPipelineStepLog {
+      "repository": "my-repo", "pipeline": "8173",
+      "stepUuid": "{951411fa-aa47-472c-80ce-4f4f4899d1b3}"
+    }
+    ```
 
-   That returns the **end** of the log, because a step runs under `set -e` and the last thing
-   printed is the thing that broke. Pass `pattern` to search the whole log for a literal string
-   instead. Either way the response is capped, the cut is marked inside the text, and `truncated`
-   says so. `listCodeInsights` with the run's `commitHash` is often faster than any of it: a linter
-   or test reporter names the file, the line and the message directly.
+    That returns the **end** of the log, because a step runs under `set -e` and the last thing
+    printed is the thing that broke. Pass `pattern` to search the whole log for a literal string
+    instead. Either way the response is capped, the cut is marked inside the text, and `truncated`
+    says so. `listCodeInsights` with the run's `commitHash` is often faster than any of it: a linter
+    or test reporter names the file, the line and the message directly.
 
 Two conventions worth repeating, because they are what the server's `initialize` instructions
 spend their budget on:
