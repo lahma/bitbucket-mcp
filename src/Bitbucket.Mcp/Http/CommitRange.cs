@@ -12,9 +12,10 @@ internal readonly record struct CommitRange(string From, string To)
     /// The <c>{spec}</c> path segment the endpoints take: <c>{To}..{From}</c>, the newer side first.
     /// </summary>
     /// <remarks>
-    /// Bitbucket's order, and the reverse of git's <c>From..To</c>: its own pull request diff
-    /// redirects to a spec with the source commit before the destination, and its <c>topic</c>
-    /// parameter calls the first commit the source.
+    /// Bitbucket's order, and the reverse of git's <c>From..To</c>. Verified 2026-11-28 against the
+    /// public <c>atlassian/aws-s3-deploy</c>: <c>diff/{child}..{parent}?topic=false</c> answered
+    /// byte for byte what <c>git diff {parent} {child}</c> prints, and the diffstat of the spec the
+    /// other way round listed the same files reversed. Abbreviated hashes work on either side.
     /// </remarks>
     internal string Spec => string.Concat(To, "..", From);
 }

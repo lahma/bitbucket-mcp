@@ -1,0 +1,11 @@
+diff --git a/pipe.yml b/pipe.yml
+index 2da4f4a..f3c4b46 100644
+--- a/pipe.yml
++++ b/pipe.yml
+@@ -1,5 +1,5 @@
+ name: AWS S3 Deploy
+-image: bitbucketpipelines/aws-s3-deploy:2.0.1
++image: bitbucketpipelines/aws-s3-deploy:2.1.0
+ description: Deploy to Amazon S3.
+ category: Deployment
+ repository: https://bitbucket.org/atlassian/aws-s3-deploy

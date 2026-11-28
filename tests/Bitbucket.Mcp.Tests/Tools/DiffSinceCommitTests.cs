@@ -17,24 +17,37 @@ namespace Bitbucket.Mcp.Tests.Tools;
 /// <remarks>
 /// Every test runs the real <see cref="BitbucketApiClient"/> over a stub transport, so the three
 /// requests a range costs — the pull request's source, the merge base, the diff — are asserted as
-/// they go on the wire.
+/// they go on the wire. The Bitbucket answers are the ones captured from the public
+/// <c>atlassian/aws-s3-deploy</c> on 2026-11-28, and the commits are that repository's.
 /// </remarks>
 public class DiffSinceCommitTests
 {
-    private const string Workspace = "acme";
-    private const string Repository = "widgets";
+    private const string Workspace = "atlassian";
+    private const string Repository = "aws-s3-deploy";
 
-    /// <summary>The commit the caller reviewed last.</summary>
-    private const string Since = "1a2b3c4d5e6f";
+    /// <summary>The commit the caller reviewed last, abbreviated as a caller may write it.</summary>
+    private const string Since = "fdd0efb";
 
     /// <summary>The merge base Bitbucket reports for it, in full — <see cref="Since"/> is its prefix.</summary>
-    private const string SinceFull = "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b";
+    private const string SinceFull = "fdd0efb820730333c541a6828dcf06a944d9ae6f";
 
-    /// <summary>The pull request's source commit now, abbreviated as the pull request object carries it.</summary>
-    private const string Head = "9f8e7d6c5b4a";
+    /// <summary>
+    /// The pull request's source commit now, <see cref="Since"/>'s child, abbreviated to the twelve
+    /// characters a pull request object carries.
+    /// </summary>
+    private const string Head = "1bdbb7dbe014";
 
     /// <summary>The <c>{spec}</c> of the range from <see cref="Since"/> to <see cref="Head"/>: the newer side first.</summary>
     private const string Spec = Head + ".." + Since;
+
+    /// <summary>A commit the repository has never had.</summary>
+    private const string Unknown = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef";
+
+    /// <summary>A commit the caller reviewed before the branch was rebased away from it.</summary>
+    private const string DivergedSince = "6c70799";
+
+    /// <summary>The source commit after that rebase; the two diverged at <c>f300028f</c>.</summary>
+    private const string DivergedHead = "2910dbd1b3f2";
 
     [Test]
     public async Task SinceCommitListsOnlyTheFilesChangedSinceThatCommit()
@@ -51,13 +64,13 @@ public class DiffSinceCommitTests
         Assert.That(handler.Requests, Has.Count.EqualTo(3));
 
         var pullRequest = handler.Requests[0];
-        Assert.That(RequestUrl.Path(pullRequest.Uri), Is.EqualTo("/2.0/repositories/acme/widgets/pullrequests/42"));
+        Assert.That(RequestUrl.Path(pullRequest.Uri), Is.EqualTo("/2.0/repositories/atlassian/aws-s3-deploy/pullrequests/42"));
         Assert.That(RequestUrl.QueryValue(pullRequest.Uri, "fields"), Is.EqualTo(FieldSets.PullRequestSource));
 
-        Assert.That(RequestUrl.Path(handler.Requests[1].Uri), Is.EqualTo("/2.0/repositories/acme/widgets/merge-base/" + Spec));
+        Assert.That(RequestUrl.Path(handler.Requests[1].Uri), Is.EqualTo("/2.0/repositories/atlassian/aws-s3-deploy/merge-base/" + Spec));
 
         var diffstat = handler.Requests[2];
-        Assert.That(RequestUrl.Path(diffstat.Uri), Is.EqualTo("/2.0/repositories/acme/widgets/diffstat/" + Spec));
+        Assert.That(RequestUrl.Path(diffstat.Uri), Is.EqualTo("/2.0/repositories/atlassian/aws-s3-deploy/diffstat/" + Spec));
         Assert.That(RequestUrl.QueryValue(diffstat.Uri, "topic"), Is.EqualTo("false"));
         Assert.That(RequestUrl.QueryValue(diffstat.Uri, "fields"), Is.EqualTo(FieldSets.DiffStat));
 
@@ -65,7 +78,8 @@ public class DiffSinceCommitTests
         Assert.That(result.Diff, Is.Null);
 
         var file = Expect.Single(result.Diffstat!.Files);
-        Assert.That(file.Path, Is.EqualTo("src/Widget.cs"));
+        Assert.That(file.Path, Is.EqualTo(".changes/2.1.0.json"));
+        Assert.That(file.Status, Is.EqualTo("added"));
         Assert.That(result.Diffstat.NextCursor, Is.Not.Null);
 
         Assert.That(result.Range!.From, Is.EqualTo(Since));
@@ -79,15 +93,15 @@ public class DiffSinceCommitTests
         using var handler = new StubHttpMessageHandler();
         handler.EnqueueJson(PullRequestSource());
         handler.EnqueueJson(HttpFixtures.Read("http-merge-base.json"));
-        handler.Enqueue(HttpStatusCode.OK, ToolFixtures.SingleFileDiff, "text/plain");
+        handler.Enqueue(HttpStatusCode.OK, HttpFixtures.Read("http-diff-range.diff"), "text/plain");
 
         using var client = ToolTestHost.CreateClient(handler);
 
-        var result = await GetDiffAsync(client, sinceCommit: Since, paths: ["src/Widget.cs"], ignoreWhitespace: true);
+        var result = await GetDiffAsync(client, sinceCommit: Since, paths: ["pipe.yml"], ignoreWhitespace: true);
 
         var diff = handler.Requests[2];
-        Assert.That(RequestUrl.Path(diff.Uri), Is.EqualTo("/2.0/repositories/acme/widgets/diff/" + Spec));
-        Assert.That(Expect.Single(RequestUrl.QueryValues(diff.Uri, "path")), Is.EqualTo("src/Widget.cs"));
+        Assert.That(RequestUrl.Path(diff.Uri), Is.EqualTo("/2.0/repositories/atlassian/aws-s3-deploy/diff/" + Spec));
+        Assert.That(Expect.Single(RequestUrl.QueryValues(diff.Uri, "path")), Is.EqualTo("pipe.yml"));
         Assert.That(RequestUrl.QueryValue(diff.Uri, "topic"), Is.EqualTo("false"));
         Assert.That(RequestUrl.QueryValue(diff.Uri, "context"), Is.EqualTo("3"));
         Assert.That(RequestUrl.QueryValue(diff.Uri, "ignore_whitespace"), Is.EqualTo("true"));
@@ -95,7 +109,7 @@ public class DiffSinceCommitTests
 
         Assert.That(result.Mode, Is.EqualTo("diff"));
         Assert.That(result.Diffstat, Is.Null);
-        Assert.That(Expect.Single(result.Diff!.Files).Diff!, Does.Contain("Math.Clamp"));
+        Assert.That(Expect.Single(result.Diff!.Files).Diff!, Does.Contain("+image: bitbucketpipelines/aws-s3-deploy:2.1.0"));
         Assert.That(result.Range!.From, Is.EqualTo(Since));
         Assert.That(result.Range.To, Is.EqualTo(Head));
     }
@@ -149,7 +163,7 @@ public class DiffSinceCommitTests
 
         var result = await GetDiffAsync(client, sinceCommit: "  ");
 
-        Assert.That(RequestUrl.Path(Expect.Single(handler.Requests).Uri), Is.EqualTo("/2.0/repositories/acme/widgets/pullrequests/42/diffstat"));
+        Assert.That(RequestUrl.Path(Expect.Single(handler.Requests).Uri), Is.EqualTo("/2.0/repositories/atlassian/aws-s3-deploy/pullrequests/42/diffstat"));
         Assert.That(result.Range, Is.Null);
     }
 
@@ -166,10 +180,10 @@ public class DiffSinceCommitTests
 
         using var client = ToolTestHost.CreateClient(handler);
 
-        var exception = await Expect.ThrowsAsync<McpException>(() => GetDiffAsync(client, sinceCommit: Since));
+        var exception = await Expect.ThrowsAsync<McpException>(() => GetDiffAsync(client, sinceCommit: Unknown));
 
-        Assert.That(exception.Message, Does.Contain("sinceCommit " + Since));
-        Assert.That(exception.Message, Does.Contain("acme/widgets"));
+        Assert.That(exception.Message, Does.Contain("sinceCommit " + Unknown + " is not a commit of atlassian/aws-s3-deploy"));
+        Assert.That(exception.Message, Does.Contain("The source or destination could not be found"));
         Assert.That(exception.Message, Does.Contain("force-push"));
         Assert.That(exception.Message, Does.Contain("Omit sinceCommit"));
         Assert.That(exception.Message, Does.Not.Contain("display names"));
@@ -188,18 +202,26 @@ public class DiffSinceCommitTests
     public async Task ASinceCommitTheSourceNoLongerDescendsFromComesWithAHint()
     {
         using var handler = new StubHttpMessageHandler();
-        handler.EnqueueJson(PullRequestSource());
-        handler.EnqueueJson("""{ "type": "commit", "hash": "0123456789abcdef0123456789abcdef01234567" }""");
-        handler.EnqueueJson(HttpFixtures.Read("http-diffstat-range.json"));
+        handler.EnqueueJson(PullRequestSource(head: DivergedHead));
+        handler.EnqueueJson(HttpFixtures.Read("http-merge-base-diverged.json"));
+        handler.EnqueueJson(HttpFixtures.Read("http-diffstat-range-diverged.json"));
 
         using var client = ToolTestHost.CreateClient(handler);
 
-        var result = await GetDiffAsync(client, sinceCommit: Since);
+        var result = await GetDiffAsync(client, sinceCommit: DivergedSince);
 
-        Assert.That(result.Diffstat!.Files, Has.Count.EqualTo(1));
-        Assert.That(result.Range!.Hint, Does.Contain("not an ancestor"));
+        Assert.That(RequestUrl.Path(handler.Requests[2].Uri), Is.EqualTo("/2.0/repositories/atlassian/aws-s3-deploy/diffstat/" + DivergedHead + ".." + DivergedSince));
+
+        // The plain diff of the two commits: git diff 6c70799 2910dbd1, which topic=true would not be.
+        var pipe = result.Diffstat!.Files.Single(file => file.Path == "pipe/pipe.sh");
+        Assert.That(pipe.LinesAdded, Is.EqualTo(35));
+        Assert.That(pipe.LinesRemoved, Is.EqualTo(4));
+
+        Assert.That(result.Range!.From, Is.EqualTo(DivergedSince));
+        Assert.That(result.Range.To, Is.EqualTo(DivergedHead));
+        Assert.That(result.Range.Hint, Does.Contain("not an ancestor"));
         Assert.That(result.Range.Hint, Does.Contain("rebased or force-pushed"));
-        Assert.That(result.Range.Hint, Does.Contain("main"));
+        Assert.That(result.Range.Hint, Does.Contain("master"));
     }
 
     /// <summary>Nothing has happened since the commit already reviewed, and no diff is needed to say so.</summary>
@@ -207,7 +229,7 @@ public class DiffSinceCommitTests
     public async Task ASinceCommitThatIsTheSourceCommitAnswersWithoutDiffing()
     {
         using var handler = new StubHttpMessageHandler();
-        handler.EnqueueJson(PullRequestSource(head: Since));
+        handler.EnqueueJson(PullRequestSource(head: SinceFull[..12]));
 
         using var client = ToolTestHost.CreateClient(handler);
 
@@ -216,7 +238,7 @@ public class DiffSinceCommitTests
         Assert.That(handler.Requests, Has.Count.EqualTo(1));
         Assert.That(result.Mode, Is.EqualTo("diffstat"));
         Assert.That(result.Diffstat!.Files, Is.Empty);
-        Assert.That(result.Range!.To, Is.EqualTo(Since));
+        Assert.That(result.Range!.To, Is.EqualTo(SinceFull[..12]));
         Assert.That(result.Range.Hint, Does.Contain("nothing has changed"));
     }
 
@@ -227,7 +249,7 @@ public class DiffSinceCommitTests
     public async Task APullRequestFromAForkIsDiffedInTheForkThatHoldsItsCommits()
     {
         using var handler = new StubHttpMessageHandler();
-        handler.EnqueueJson(PullRequestSource(repository: "ada/widgets-fork"));
+        handler.EnqueueJson(PullRequestSource(repository: "ada/aws-s3-deploy"));
         handler.EnqueueJson(HttpFixtures.Read("http-merge-base.json"));
         handler.EnqueueJson(HttpFixtures.Read("http-diffstat-range.json"));
 
@@ -235,9 +257,9 @@ public class DiffSinceCommitTests
 
         _ = await GetDiffAsync(client, sinceCommit: Since);
 
-        Assert.That(RequestUrl.Path(handler.Requests[0].Uri), Is.EqualTo("/2.0/repositories/acme/widgets/pullrequests/42"));
-        Assert.That(RequestUrl.Path(handler.Requests[1].Uri), Is.EqualTo("/2.0/repositories/ada/widgets-fork/merge-base/" + Spec));
-        Assert.That(RequestUrl.Path(handler.Requests[2].Uri), Is.EqualTo("/2.0/repositories/ada/widgets-fork/diffstat/" + Spec));
+        Assert.That(RequestUrl.Path(handler.Requests[0].Uri), Is.EqualTo("/2.0/repositories/atlassian/aws-s3-deploy/pullrequests/42"));
+        Assert.That(RequestUrl.Path(handler.Requests[1].Uri), Is.EqualTo("/2.0/repositories/ada/aws-s3-deploy/merge-base/" + Spec));
+        Assert.That(RequestUrl.Path(handler.Requests[2].Uri), Is.EqualTo("/2.0/repositories/ada/aws-s3-deploy/diffstat/" + Spec));
     }
 
     /// <summary>
@@ -271,11 +293,11 @@ public class DiffSinceCommitTests
         using var handler = new StubHttpMessageHandler();
         handler.EnqueueJson(PullRequestSource());
         handler.EnqueueJson(HttpFixtures.Read("http-merge-base.json"));
-        handler.Enqueue(HttpStatusCode.OK, ToolFixtures.SingleFileDiff, "text/plain");
+        handler.Enqueue(HttpStatusCode.OK, HttpFixtures.Read("http-diff-range.diff"), "text/plain");
 
         using var client = ToolTestHost.CreateClient(handler);
 
-        var result = await GetDiffAsync(client, sinceCommit: Since, paths: ["src/Widget.cs"], maxLinesPerFile: 2);
+        var result = await GetDiffAsync(client, sinceCommit: Since, paths: ["pipe.yml"], maxLinesPerFile: 2);
 
         Assert.That(result.Diff!.Truncated, Is.True);
         Assert.That(result.Diff.Hint, Does.Contain("sinceCommit"));
@@ -295,10 +317,10 @@ public class DiffSinceCommitTests
     }
 
     /// <summary>What the pull request read answers with <see cref="FieldSets.PullRequestSource"/>.</summary>
-    private static string PullRequestSource(string head = Head, string repository = "acme/widgets") => $$"""
+    private static string PullRequestSource(string head = Head, string repository = "atlassian/aws-s3-deploy") => $$"""
         {
           "source": { "commit": { "hash": "{{head}}" }, "repository": { "full_name": "{{repository}}" } },
-          "destination": { "branch": { "name": "main" } }
+          "destination": { "branch": { "name": "master" } }
         }
         """;
 

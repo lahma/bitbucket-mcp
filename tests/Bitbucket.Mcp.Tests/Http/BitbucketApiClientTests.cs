@@ -557,14 +557,16 @@ public class BitbucketApiClientTests
     // ---------------------------------------------------------- commit ranges
 
     /// <summary>
-    /// A range is written newer side first, which is Bitbucket's order and the reverse of git's.
+    /// A range is written newer side first, which is Bitbucket's order and the reverse of git's:
+    /// <c>diff/1bdbb7d..fdd0efb?topic=false</c> answered exactly what <c>git diff fdd0efb 1bdbb7d</c>
+    /// prints (captured from <c>atlassian/aws-s3-deploy</c> on 2026-11-28).
     /// </summary>
     [Test]
     public void ACommitRangeIsSpelledNewerSideFirst()
     {
-        var range = new CommitRange(From: "1a2b3c4d", To: "9f8e7d6c");
+        var range = new CommitRange(From: "fdd0efb", To: "1bdbb7dbe014");
 
-        Assert.That(range.Spec, Is.EqualTo("9f8e7d6c..1a2b3c4d"));
+        Assert.That(range.Spec, Is.EqualTo("1bdbb7dbe014..fdd0efb"));
     }
 
     [Test]
@@ -578,23 +580,30 @@ public class BitbucketApiClientTests
         var page = await client.GetDiffStatAsync(
             Workspace,
             Repository,
-            new CommitRange(From: "1a2b3c4d5e6f", To: "9f8e7d6c5b4a"),
+            new CommitRange(From: "fdd0efb", To: "1bdbb7dbe014"),
             pageSize: 1,
             cancellationToken: TestContext.CurrentContext.CancellationToken);
 
         var request = Expect.Single(stub.Requests);
 
-        Assert.That(RequestUrl.Path(request.Uri), Is.EqualTo("/2.0/repositories/acme/widget-api/diffstat/9f8e7d6c5b4a..1a2b3c4d5e6f"));
+        Assert.That(RequestUrl.Path(request.Uri), Is.EqualTo("/2.0/repositories/acme/widget-api/diffstat/1bdbb7dbe014..fdd0efb"));
 
         // topic=false is what makes it the two commits' own diff. Bitbucket's default, true, diffs
-        // the newer one against its merge base with the older — which for an older commit that is
-        // not an ancestor is not the change between them at all.
+        // the first commit against its merge base with the second: for two diverged commits that is
+        // everything since they split, not the change from one to the other.
         Assert.That(RequestUrl.QueryValue(request.Uri, "topic"), Is.EqualTo("false"));
         Assert.That(RequestUrl.QueryValue(request.Uri, "fields"), Is.EqualTo(FieldSets.DiffStat));
         Assert.That(RequestUrl.QueryValue(request.Uri, "pagelen"), Is.EqualTo("1"));
 
-        Assert.That(page.Items[0].New?.Path, Is.EqualTo("src/Widget.cs"));
-        Assert.That(page.NextCursor, Is.Not.Null);
+        Assert.That(page.Items[0].New?.Path, Is.EqualTo(".changes/2.1.0.json"));
+        Assert.That(page.TotalSize, Is.EqualTo(5));
+
+        // Bitbucket's next link keeps topic and fields, so a cursor continues the same range.
+        Assert.That(BitbucketCursor.TryDecode(page.NextCursor!, out var next), Is.True);
+
+        var nextUri = new Uri(next!);
+        Assert.That(RequestUrl.QueryValue(nextUri, "topic"), Is.EqualTo("false"));
+        Assert.That(RequestUrl.QueryValue(nextUri, "fields"), Is.EqualTo(FieldSets.DiffStat));
     }
 
     [Test]
@@ -610,7 +619,7 @@ public class BitbucketApiClientTests
         var diff = await client.GetDiffAsync(
             Workspace,
             Repository,
-            new CommitRange(From: "1a2b3c4d5e6f", To: "9f8e7d6c5b4a"),
+            new CommitRange(From: "fdd0efb", To: "1bdbb7dbe014"),
             paths: DiffPaths,
             contextLines: 3,
             ignoreWhitespace: false,
@@ -619,7 +628,7 @@ public class BitbucketApiClientTests
         var request = Expect.Single(stub.Requests);
 
         Assert.That(diff, Is.EqualTo(Diff));
-        Assert.That(RequestUrl.Path(request.Uri), Is.EqualTo("/2.0/repositories/acme/widget-api/diff/9f8e7d6c5b4a..1a2b3c4d5e6f"));
+        Assert.That(RequestUrl.Path(request.Uri), Is.EqualTo("/2.0/repositories/acme/widget-api/diff/1bdbb7dbe014..fdd0efb"));
         Assert.That(RequestUrl.QueryValues(request.Uri, "path"), Is.EqualTo(DiffPaths));
         Assert.That(RequestUrl.QueryValue(request.Uri, "topic"), Is.EqualTo("false"));
         Assert.That(RequestUrl.QueryValue(request.Uri, "context"), Is.EqualTo("3"));
@@ -638,14 +647,16 @@ public class BitbucketApiClientTests
         var mergeBase = await client.GetMergeBaseAsync(
             Workspace,
             Repository,
-            new CommitRange(From: "1a2b3c4d5e6f", To: "9f8e7d6c5b4a"),
+            new CommitRange(From: "fdd0efb", To: "1bdbb7dbe014"),
             TestContext.CurrentContext.CancellationToken);
 
         var request = Expect.Single(stub.Requests);
 
-        Assert.That(RequestUrl.Path(request.Uri), Is.EqualTo("/2.0/repositories/acme/widget-api/merge-base/9f8e7d6c5b4a..1a2b3c4d5e6f"));
+        Assert.That(RequestUrl.Path(request.Uri), Is.EqualTo("/2.0/repositories/acme/widget-api/merge-base/1bdbb7dbe014..fdd0efb"));
         Assert.That(RequestUrl.QueryValue(request.Uri, "fields"), Is.EqualTo(FieldSets.MergeBase));
-        Assert.That(mergeBase.Hash, Is.EqualTo("1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b"));
+
+        // Answered in full from an abbreviated spec, which is why the tool compares by prefix.
+        Assert.That(mergeBase.Hash, Is.EqualTo("fdd0efb820730333c541a6828dcf06a944d9ae6f"));
     }
 
     [Test]

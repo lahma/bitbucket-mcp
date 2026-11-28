@@ -281,7 +281,9 @@ internal sealed class BitbucketApiClient : IDisposable
 
     /// <summary>
     /// Asks for the best common ancestor of a range's two commits, which is
-    /// <see cref="CommitRange.From"/> itself when the range only moves forward.
+    /// <see cref="CommitRange.From"/> itself when the range only moves forward. The hash comes back
+    /// in full whatever the spec abbreviated, and a commit the repository does not have answers
+    /// <c>404</c> — as the diff and diffstat of the same spec do.
     /// </summary>
     internal async Task<CommitRefDto> GetMergeBaseAsync(
         string workspace,
@@ -1263,8 +1265,11 @@ internal sealed class BitbucketApiClient : IDisposable
     /// </summary>
     /// <remarks>
     /// <c>topic=false</c> is the whole point. Bitbucket's default, <c>true</c>, is the pull request
-    /// view: the newer commit against its merge base with the older one, so after a rebase it
-    /// leaves out every change the older commit had that the newer one dropped.
+    /// view: the first commit against its merge base with the second. For a range that only moves
+    /// forward the two agree, but for two diverged commits — a review, then a rebase — <c>true</c>
+    /// shows everything since they split rather than the change from one to the other, and with
+    /// the older commit first it shows nothing at all (both verified 2026-11-28 against
+    /// <c>git diff</c>). Neither endpoint redirects, unlike the pull request diff.
     /// </remarks>
     private static BitbucketRequestBuilder Range(string workspace, string repositorySlug, string endpoint, CommitRange range) =>
         BitbucketRequestBuilder.Repository(workspace, repositorySlug)

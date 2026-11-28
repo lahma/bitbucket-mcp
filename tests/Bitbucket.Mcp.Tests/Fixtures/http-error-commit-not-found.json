@@ -1,7 +1,7 @@
 {
-  "_fixture": "SYNTHETIC — a 404 for a revision the repository does not have, in Bitbucket's documented error envelope. Not captured from a live account.",
+  "_fixture": "CAPTURED 2026-11-28, anonymously: GET /2.0/repositories/atlassian/aws-s3-deploy/merge-base/1bdbb7dbe014..deadbeefdeadbeefdeadbeefdeadbeefdeadbeef?fields=hash answered 404 with this body, and diffstat/{same spec}?topic=false answered the same 404 and the same body. Unchanged except for this note.",
   "type": "error",
   "error": {
-    "message": "Commit not found"
+    "message": "The source or destination could not be found for spec: 1bdbb7dbe014..deadbeefdeadbeefdeadbeefdeadbeefdeadbeef."
   }
 }

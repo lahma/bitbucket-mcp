@@ -1,0 +1,22 @@
+{
+  "_fixture": "CAPTURED 2026-11-28, anonymously: GET /2.0/repositories/atlassian/aws-s3-deploy/diffstat/2910dbd1b3f2c4632990228310c2bc2d926f701d..6c70799092e481cbe14b409f5ad2b39801f6a027?topic=false. The two commits diverged at f300028f; with topic=false this is git diff 6c70799 2910dbd1 (bitbucket-pipelines.yml 8/6, pipe/pipe.sh 35/4), where topic=true answered git diff f300028f 2910dbd1 (5/3, 35/3). Trimmed to two of the eight entries and to the fields FieldSets.DiffStat asks for.",
+  "values": [
+    {
+      "lines_added": 8,
+      "lines_removed": 6,
+      "status": "modified",
+      "old": { "path": "bitbucket-pipelines.yml" },
+      "new": { "path": "bitbucket-pipelines.yml" }
+    },
+    {
+      "lines_added": 35,
+      "lines_removed": 4,
+      "status": "modified",
+      "old": { "path": "pipe/pipe.sh" },
+      "new": { "path": "pipe/pipe.sh" }
+    }
+  ],
+  "pagelen": 500,
+  "size": 8,
+  "page": 1
+}
