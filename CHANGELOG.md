@@ -1,3 +1,29 @@
+# 1.6.0
+
+- `getPipeline` with `includeTestReport` names the failing tests. When the failed step's report
+  counts a failed or errored test, one more request reads the first 20 of them, sorted by name, into
+  `testReport.failedTests`: each with its name, its whole class name, its suite, its status, its
+  message and its stack trace. A long message or stack trace is cut, and says so. Bitbucket lists a
+  step's failing tests in the minute or so after the step ends; the hint says when some are still
+  missing or are past the first 20, and how to find them in the log. When the list cannot be read,
+  the counts still come back.
+- `listPipelines` and `waitForPipeline` find the runs of a commit named by an abbreviated hash, such
+  as the 12-character `sourceCommit` that `getPullRequest` returns. Bitbucket's filter matches only
+  the full hash, so such a commit used to find no run, and `waitForPipeline` kept waiting for a run
+  that had already finished. A hash the repository does not have is now reported as an unknown
+  commit.
+- An error from a pipeline or Code Insights tool quotes Bitbucket's own reason, such as
+  "Pipeline with build number '42' not found". Those services apply the server's `fields=` filter
+  to their error bodies too, which emptied them to `{}`.
+- An inline comment on a file the pull request does not change is refused with "This pull request
+  does not change {path}" and the call that lists the files it does change. It used to say that the
+  diff was empty.
+- The release path counts a nuget.org push as done only when nuget.org answers `Created` or
+  `Accepted`. A `409` for an id under another owner's reserved prefix used to count as already
+  published, which could leave the pointer package naming a runtime package that was never pushed.
+  Any other answer now waits until nuget.org serves the version before the pointer goes out, and a
+  publishing key more than ten minutes old is replaced before the pointer is pushed.
+
 # 1.5.1
 
 - A request made after the answer is already in hand no longer throws that answer away.
