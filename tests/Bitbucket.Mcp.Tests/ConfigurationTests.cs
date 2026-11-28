@@ -1,6 +1,8 @@
 using Bitbucket.Mcp.Authentication;
 using Bitbucket.Mcp.Configuration;
 
+using Microsoft.Extensions.Logging;
+
 
 namespace Bitbucket.Mcp.Tests;
 
@@ -223,6 +225,93 @@ public sealed class ConfigurationTests
     {
         Assert.That(Read((Prefix + "BITBUCKET_MCP_SKILLS", "off"), ("BITBUCKET_MCP_SKILLS", "on")).ServeSkills, Is.False);
         Assert.That(Read((Prefix + "BITBUCKET_MCP_SKILLS", ""), ("BITBUCKET_MCP_SKILLS", "off")).ServeSkills, Is.False, "A blank plugin value is absent here too.");
+    }
+
+    /// <summary>
+    /// A value the server cannot use still falls back to its default, and is now recorded: the
+    /// variable, the value, what it takes and the default used, so that start-up can warn about it
+    /// and <c>status</c> can list it.
+    /// </summary>
+    [TestCase("BITBUCKET_MCP_MAX_DIFF_CHARS", "40k", "a whole number from 1000 to 10000000", "40000")]
+    [TestCase("BITBUCKET_MCP_MAX_LOG_LINES", "0", "a whole number from 1 to 5000", "200")]
+    [TestCase("BITBUCKET_OAUTH_CALLBACK_PORT", "70000", "a whole number from 1 to 65535", "33418")]
+    [TestCase("BITBUCKET_MCP_NO_BROWSER", "maybe", "one of 1, true, yes, on, 0, false, no or off", "off")]
+    [TestCase("BITBUCKET_MCP_SKILLS", "sometimes", "one of 1, true, yes, on, 0, false, no or off", "on")]
+    [TestCase(
+        "BITBUCKET_MCP_LOG_LEVEL",
+        "Verbose",
+        "a log level: Trace, Debug, Information, Warning, Error, Critical or None",
+        "Information")]
+    public void AValueThatCannotBeUsedIsRecorded(string variable, string value, string expected, string fallback) =>
+        Assert.That(
+            Expect.Single(Read((variable, value)).RejectedValues),
+            Is.EqualTo(new RejectedValue(variable, value, expected, fallback)));
+
+    [Test]
+    public void ARejectedValueFallsBackAndSaysSoInOneSentence()
+    {
+        var options = Read(("BITBUCKET_MCP_MAX_DIFF_CHARS", " 40k "));
+
+        Assert.That(options.MaxDiffChars, Is.EqualTo(BitbucketMcpOptions.DefaultMaxDiffChars));
+        Assert.That(Expect.Single(options.RejectedValues).Message, Is.EqualTo(
+            "BITBUCKET_MCP_MAX_DIFF_CHARS was set to '40k', which is not a whole number from 1000 to 10000000; " +
+            "it was ignored, and the default 40000 is used instead."));
+    }
+
+    /// <summary>The variable named is the one to change: the plugin's, when the plugin supplied it.</summary>
+    [Test]
+    public void APluginOptionThatCannotBeUsedIsNamedByItsPluginVariable()
+    {
+        var options = Read((Prefix + "BITBUCKET_MCP_SKILLS", "sometimes"));
+
+        Assert.That(options.ServeSkills, Is.True);
+        Assert.That(Expect.Single(options.RejectedValues).Variable, Is.EqualTo(Prefix + "BITBUCKET_MCP_SKILLS"));
+    }
+
+    /// <summary>
+    /// Unset and usable values record nothing, and neither does a credential, which is never
+    /// validated and so can never be echoed.
+    /// </summary>
+    [Test]
+    public void OnlyAParsedValueThatCannotBeUsedIsRecorded()
+    {
+        Assert.That(Read().RejectedValues, Is.Empty);
+
+        Assert.That(
+            Read(
+                ("BITBUCKET_MCP_MAX_DIFF_CHARS", "20000"),
+                ("BITBUCKET_MCP_NO_BROWSER", "yes"),
+                ("BITBUCKET_MCP_LOG_LEVEL", "debug"),
+                ("BITBUCKET_ACCESS_TOKEN", "not a token at all"),
+                ("BITBUCKET_OAUTH_CALLBACK_HOST", "not a host either")).RejectedValues,
+            Is.Empty);
+    }
+
+    /// <summary>Start-up logs one warning for each rejected value, and nothing else.</summary>
+    [Test]
+    public void StartUpWarnsOncePerRejectedValue()
+    {
+        var options = Read(("BITBUCKET_MCP_MAX_DIFF_CHARS", "40k"), ("BITBUCKET_MCP_NO_BROWSER", "maybe"));
+        var logger = new RecordingLogger();
+
+        McpServerSetup.ReportRejectedValues(logger, options);
+
+        Assert.That(logger.Entries, Has.Count.EqualTo(2));
+        Assert.That(logger.Entries, Is.EqualTo(options.RejectedValues.Select(rejected => (LogLevel.Warning, rejected.Message))));
+    }
+
+    /// <summary>Keeps what is logged, level and message, for the warning test.</summary>
+    private sealed class RecordingLogger : ILogger
+    {
+        internal List<(LogLevel Level, string Message)> Entries { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
+            Entries.Add((logLevel, formatter(state, exception)));
     }
 
     private static BitbucketMcpOptions Read(params (string Name, string? Value)[] variables)

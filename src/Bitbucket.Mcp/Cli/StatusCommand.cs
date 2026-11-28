@@ -43,6 +43,18 @@ internal static class StatusCommand
         Console.Out.WriteLine($"  Browser sign-in:   {DescribeInteractive(options, loggerFactory)}");
         Console.Out.WriteLine($"  Default workspace: {options.DefaultWorkspace ?? NotSet}");
 
+        // Each has already fallen back to its default; this is the one place the value that was set
+        // is still visible.
+        if (options.RejectedValues.Count > 0)
+        {
+            Console.Out.WriteLine();
+
+            foreach (var rejected in options.RejectedValues)
+            {
+                Console.Out.WriteLine($"  {rejected.Message}");
+            }
+        }
+
         Console.Out.WriteLine();
         Console.Out.WriteLine("Token cache");
         Console.Out.WriteLine($"  File:              {tokenStore.FilePath}");
