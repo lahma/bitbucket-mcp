@@ -94,7 +94,7 @@ The Linux binaries need glibc 2.34 or newer — Ubuntu 22.04, Debian 12, RHEL 9 
 successors. The release checks that floor on every build, so it cannot move without a release note.
 
 ```bash
-tar -xzf bitbucket-mcp-1.4.0-linux-x64.tar.gz
+tar -xzf bitbucket-mcp-1.5.0-linux-x64.tar.gz
 chmod +x bitbucket-mcp
 ./bitbucket-mcp --version
 ```
@@ -121,7 +121,7 @@ archives ship, and `bitbucket-mcp.any` a framework-dependent build for every oth
 nothing to install and nothing to keep up to date by hand:
 
 ```bash
-dnx bitbucket-mcp@1.4.0 --yes status
+dnx bitbucket-mcp@1.5.0 --yes status
 ```
 
 `--yes` accepts the download prompt and is consumed by `dnx` itself; everything after it is passed
@@ -134,7 +134,7 @@ trailing verb the server speaks MCP over stdio, which is how a client should lau
     "bitbucket": {
       "type": "stdio",
       "command": "dnx",
-      "args": ["bitbucket-mcp@1.4.0", "--yes"],
+      "args": ["bitbucket-mcp@1.5.0", "--yes"],
       "env": {
         "BITBUCKET_OAUTH_KEY": "...",
         "BITBUCKET_OAUTH_SECRET": "..."
@@ -144,7 +144,7 @@ trailing verb the server speaks MCP over stdio, which is how a client should lau
 }
 ```
 
-Pin the version (`@1.4.0`) rather than floating: an MCP server is something an agent runs on your
+Pin the version (`@1.5.0`) rather than floating: an MCP server is something an agent runs on your
 behalf, and a pinned version is one you decided to run. `dnx` is part of the .NET 10 SDK — if a
 client reports *the command "dnx" was not found*, that is what is missing — but on the five native
 platforms the server it starts needs no runtime: through `dnx`, `initialize` and `tools/list` take
@@ -628,7 +628,7 @@ install or an upgrade, downloads the package first, which can take several secon
 installing or upgrading, start that version once yourself before Claude Code does:
 
 ```bash
-dnx bitbucket-mcp@1.4.0 --yes -- status
+dnx bitbucket-mcp@1.5.0 --yes -- status
 ```
 
 Any command that starts the binary works; `status` also shows which credential the server will
@@ -808,7 +808,7 @@ every silent renewal counts as a use.
 has no **Protocol** row, Claude Code is using the older handshake, which carries no MCP skills. After
 an install or an upgrade, the likely cause is a slow first start while `dnx` downloaded the package,
 and Claude Code can then skip asking again for up to seven days. Run the version once yourself
-(`dnx bitbucket-mcp@1.4.0 --yes -- status`), set `MCP_PROTOCOL_NEGOTIATION=auto` in the environment
+(`dnx bitbucket-mcp@1.5.0 --yes -- status`), set `MCP_PROTOCOL_NEGOTIATION=auto` in the environment
 Claude Code starts in so that it asks again sooner, and select **Reconnect**. If the row is there
 and the skill still is not, check that your setup is one
 [where Claude Code has MCP skills](https://code.claude.com/docs/en/mcp#requirements-for-skills-from-mcp-servers),
