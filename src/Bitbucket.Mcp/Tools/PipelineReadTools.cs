@@ -3,6 +3,7 @@ using System.Globalization;
 
 using Bitbucket.Mcp.Configuration;
 using Bitbucket.Mcp.Http;
+using Bitbucket.Mcp.Http.Models;
 using Bitbucket.Mcp.Pipelines;
 using Bitbucket.Mcp.Tools.Models;
 
@@ -162,10 +163,19 @@ internal sealed class PipelineReadTools
             // may be a build number: the uuid is the form these endpoints were verified with.
             var run = dto.Uuid ?? id;
 
-            var report = await client.GetPipelineStepTestReportAsync(resolvedWorkspace, slug, run, failedStep, cancellationToken)
-                .ConfigureAwait(false);
+            try
+            {
+                var report = await client.GetPipelineStepTestReportAsync(resolvedWorkspace, slug, run, failedStep, cancellationToken)
+                    .ConfigureAwait(false);
 
-            return ResultMapper.WithTestReport(detail, report);
+                return ResultMapper.WithTestReport(detail, report);
+            }
+            catch (Exception ex) when (FollowUpFailure.IsUnreadableExtra(ex, cancellationToken))
+            {
+                // The run and its steps are the answer; the report is an extra the caller asked for,
+                // and failing to read it must not take the answer with it (D32).
+                return ResultMapper.WithUnreadableTestReport(detail, FollowUpFailure.Describe(ex));
+            }
         }).ConfigureAwait(false);
     }
 
@@ -420,6 +430,7 @@ internal sealed class PipelineReadTools
 
         var reports = new List<CodeInsightReport>(page.Items.Count);
         var annotations = new List<CodeInsightAnnotation>();
+        var unreadable = new List<string>();
         var truncated = false;
 
         foreach (var dto in page.Items)
@@ -440,10 +451,24 @@ internal sealed class PipelineReadTools
                 continue;
             }
 
-            var found = await client
-                .ListCodeInsightsAnnotationsAsync(
-                    workspace, repositorySlug, commit, id!, ToolDefaults.MaxPageSize, null, cancellationToken)
-                .ConfigureAwait(false);
+            Page<CodeInsightsAnnotationDto> found;
+
+            try
+            {
+                found = await client
+                    .ListCodeInsightsAnnotationsAsync(
+                        workspace, repositorySlug, commit, id!, ToolDefaults.MaxPageSize, null, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception ex) when (FollowUpFailure.IsUnreadableExtra(ex, cancellationToken))
+            {
+                // Reports come from third parties, and one whose annotations cannot be read must not
+                // take the others with it (D32): it is listed unexpanded, and the hint says how to
+                // try it again on its own.
+                unreadable.Add($"'{dto.Title}' (reportId=\"{id}\", {FollowUpFailure.Describe(ex)})");
+                reports.Add(ResultMapper.Report(dto, annotationsShown: null));
+                continue;
+            }
 
             var room = maxAnnotations - annotations.Count;
             var taken = Math.Min(room, found.Items.Count);
@@ -462,7 +487,7 @@ internal sealed class PipelineReadTools
             Reports = reports,
             Annotations = annotations,
             Truncated = truncated,
-            Hint = Hint(reports.Count, annotations.Count, truncated),
+            Hint = Hint(reports.Count, annotations.Count, truncated, unreadable),
         };
     }
 
@@ -496,7 +521,7 @@ internal sealed class PipelineReadTools
         };
     }
 
-    private static string? Hint(int reports, int annotations, bool truncated)
+    private static string? Hint(int reports, int annotations, bool truncated, List<string> unreadable)
     {
         if (reports == 0)
         {
@@ -504,10 +529,22 @@ internal sealed class PipelineReadTools
                 + "listPipelines with commit set, then getPipeline and getPipelineStepLog.";
         }
 
+        var unread = unreadable.Count > 0
+            ? "The annotations of " + string.Join(", ", unreadable) + " could not be read; pass that reportId "
+              + "to try it again on its own."
+            : null;
+
         if (truncated)
         {
-            return "More findings exist than were returned. Raise maxAnnotations, or pass one report's "
+            const string More = "More findings exist than were returned. Raise maxAnnotations, or pass one report's "
                 + "reportId to page through it in full.";
+
+            return unread is null ? More : More + " " + unread;
+        }
+
+        if (unread is not null)
+        {
+            return unread;
         }
 
         return annotations == 0
