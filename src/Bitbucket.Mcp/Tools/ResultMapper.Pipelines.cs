@@ -202,6 +202,23 @@ internal static partial class ResultMapper
         state is null ? null : Array.IndexOf(TerminalStates, state) >= 0;
 
     /// <summary>
+    /// Whether a run needs no more waiting: it is over, or it is paused at a manual step, which goes
+    /// on only when a person starts it.
+    /// </summary>
+    /// <remarks>
+    /// The outer <c>COMPLETED</c> counts on its own, so that a result name Bitbucket adds later ends
+    /// a wait instead of holding it for its whole budget.
+    /// </remarks>
+    internal static bool IsSettled(PipelineDto dto)
+    {
+        ArgumentNullException.ThrowIfNull(dto);
+
+        var state = FlattenState(dto.State?.Name, dto.State?.Result?.Name, dto.State?.Stage?.Name);
+
+        return dto.State?.Name is "COMPLETED" || IsTerminal(state) == true || state is "PAUSED";
+    }
+
+    /// <summary>
     /// Composes the run's page on bitbucket.org.
     /// </summary>
     /// <remarks>
@@ -220,12 +237,7 @@ internal static partial class ResultMapper
     /// <summary>Names the call worth making next, when there is an obvious one.</summary>
     private static string? Next(PipelineStepSummary? failed, string? state, string? commit, bool moreSteps)
     {
-        // A pipeline can carry more steps than one page holds. Saying so is the same rule the diff
-        // tools follow: a truncated answer must never read like a complete one.
-        var overflow = moreSteps
-            ? $" This run has more than {ToolDefaults.MaxPageSize} steps and only the first "
-              + $"{ToolDefaults.MaxPageSize} are listed."
-            : string.Empty;
+        var overflow = StepOverflow(moreSteps);
 
         if (failed is null)
         {
@@ -234,8 +246,14 @@ internal static partial class ResultMapper
                 return moreSteps ? overflow.TrimStart() : null;
             }
 
-            return "No step reported a failure. If the run is still going, call getPipeline again; a STOPPED "
-                + "run was cancelled rather than broken." + overflow;
+            if (state is "PAUSED")
+            {
+                return "The run is PAUSED at a manual step, which goes on only when someone starts it on "
+                    + "bitbucket.org; waiting will not end it." + overflow;
+            }
+
+            return "No step reported a failure. If the run is still going, waitForPipeline waits for it to "
+                + "finish; a STOPPED run was cancelled rather than broken." + overflow;
         }
 
         // An error message from Bitbucket usually is the diagnosis, so the log is offered as the
@@ -252,6 +270,18 @@ internal static partial class ResultMapper
 
         return opening + next + insights + overflow;
     }
+
+    /// <summary>
+    /// The sentence that says a run's steps were cut at one page, or nothing when they were not.
+    /// </summary>
+    /// <remarks>
+    /// A pipeline can carry more steps than one page holds. Saying so is the same rule the diff tools
+    /// follow: a truncated answer must never read like a complete one.
+    /// </remarks>
+    internal static string StepOverflow(bool moreSteps) => moreSteps
+        ? $" This run has more than {ToolDefaults.MaxPageSize} steps and only the first "
+          + $"{ToolDefaults.MaxPageSize} are listed."
+        : string.Empty;
 
     /// <summary>Maps a reduced log into the tool's result.</summary>
     internal static PipelineStepLogResult StepLog(LogExcerpt excerpt)

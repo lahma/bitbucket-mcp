@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Globalization;
 
 using Bitbucket.Mcp.Configuration;
 using Bitbucket.Mcp.Http;
@@ -6,6 +7,7 @@ using Bitbucket.Mcp.Pipelines;
 using Bitbucket.Mcp.Tools.Models;
 
 using ModelContextProtocol;
+using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 
 namespace Bitbucket.Mcp.Tools;
@@ -164,6 +166,95 @@ internal sealed class PipelineReadTools
                 .ConfigureAwait(false);
 
             return ResultMapper.WithTestReport(detail, report);
+        }).ConfigureAwait(false);
+    }
+
+    [McpServerTool(
+        Name = "waitForPipeline",
+        Title = "Wait for pipeline",
+        ReadOnly = true,
+        Idempotent = true,
+        OpenWorld = true,
+        UseStructuredContent = true)]
+    [Description(
+        "Waits for one pipeline run to finish, then returns it as getPipeline does: the failing step, and " +
+        "usually why. Call it once instead of polling listPipelines or getPipeline. A client that supports MCP " +
+        "tasks gets a task it polls itself, for up to an hour; any other client gets an answer within 25 " +
+        "seconds, and a hint to call again while the run is still going. Pass pipeline for a run you know, or " +
+        "commit right after a push: the wait picks up that commit's newest run once Bitbucket has created " +
+        "it. A run paused at a manual step ends the wait, since only a person can start that step.")]
+    public static async Task<PipelineDetail> WaitForPipelineAsync(
+        BitbucketApiClient client,
+        BitbucketMcpOptions options,
+        [Description(ParameterDescriptions.Repository)]
+        string repository,
+        [Description(ParameterDescriptions.Workspace)]
+        string? workspace = null,
+        [Description("The run to wait for: a build number, or a pipeline uuid in braced form, as getPipeline takes. Pass this or commit, not both.")]
+        string? pipeline = null,
+        [Description("A commit hash whose newest run to wait for — after a push, the commit just pushed, whose run may not exist yet. Pass this or pipeline, not both.")]
+        string? commit = null,
+        RequestContext<CallToolRequestParams>? request = null,
+        IProgress<ProgressNotificationValue>? progress = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(client);
+
+        var slug = ToolDefaults.RequireRepository(repository);
+        var resolvedWorkspace = ToolDefaults.ResolveWorkspace(workspace, options);
+        var (id, sha) = RequireOneRun(pipeline, commit);
+
+        // D28: as a task the client polls, so the wait can outlast any build; answered synchronously
+        // it has to fit inside the tool-call timeouts clients apply.
+        var asTask = TaskExecution.RunsAsTask(request);
+        var budget = asTask ? TaskExecution.PipelineTaskBudget : TaskExecution.SynchronousBudget;
+
+        var context = new ToolCallContext(
+            "waitForPipeline",
+            resolvedWorkspace,
+            slug,
+            Scope: ToolScope.Pipeline,
+            Resource: id is not null ? $"pipeline {id}" : $"the pipelines of commit {sha}");
+
+        return await ToolErrors.ExecuteAsync(context, async () =>
+        {
+            var outcome = await client.WaitForPipelineAsync(
+                    resolvedWorkspace,
+                    slug,
+                    id,
+                    sha,
+                    ResultMapper.IsSettled,
+                    PollSchedule.Backoff(budget),
+                    progress is null ? null : wait => progress.Report(WaitProgress(wait, sha)),
+                    cancellationToken)
+                .ConfigureAwait(false);
+
+            if (outcome is not { Pipeline: { } run, PipelineId: { } followed })
+            {
+                throw new McpException(NoRunAppeared(sha, budget, asTask));
+            }
+
+            var steps = await client.ListPipelineStepsAsync(
+                    resolvedWorkspace, slug, followed, ToolDefaults.MaxPageSize, cursor: null, cancellationToken)
+                .ConfigureAwait(false);
+
+            var moreSteps = steps.NextCursor is not null;
+            var detail = ResultMapper.Pipeline(run, steps.Items, moreSteps, resolvedWorkspace, slug);
+
+            if (outcome.Settled)
+            {
+                return detail;
+            }
+
+            // A step that already failed is worth reading while the rest runs on, so its advice stays.
+            var waiting = StillWaiting(detail, followed, budget, asTask);
+
+            return detail with
+            {
+                Hint = detail.FailedStepUuid is not null
+                    ? waiting + " " + detail.Hint
+                    : waiting + ResultMapper.StepOverflow(moreSteps),
+            };
         }).ConfigureAwait(false);
     }
 
@@ -424,6 +515,75 @@ internal sealed class PipelineReadTools
               + "annotations anyway."
             : null;
     }
+
+    /// <summary>Validates that a wait names exactly one run: by its identifier, or by its commit.</summary>
+    private static (string? Pipeline, string? Commit) RequireOneRun(string? pipeline, string? commit)
+    {
+        var hasPipeline = !string.IsNullOrWhiteSpace(pipeline);
+        var hasCommit = !string.IsNullOrWhiteSpace(commit);
+
+        if (hasPipeline && hasCommit)
+        {
+            throw new McpException(
+                "Pass pipeline or commit, not both: pipeline names one run, and commit waits for that commit's "
+                + "newest run. Drop commit to wait for the run you named, or drop pipeline to wait for the "
+                + "commit's newest run.");
+        }
+
+        if (!hasPipeline && !hasCommit)
+        {
+            throw new McpException(
+                "waitForPipeline needs pipeline or commit: a build number or uuid from listPipelines, or the hash "
+                + "of the commit whose run to wait for — after a push, the commit just pushed.");
+        }
+
+        return hasPipeline
+            ? (ToolDefaults.RequirePipelineId(pipeline!), null)
+            : (null, ToolDefaults.RequireCommit(commit!));
+    }
+
+    /// <summary>One look at a run that has not settled, as an MCP progress notification.</summary>
+    private static ProgressNotificationValue WaitProgress(PipelineWait wait, string? commit) => new()
+    {
+        Progress = wait.Attempt,
+        Total = wait.Attempts,
+        Message = wait.Pipeline is { } run
+            ? $"Pipeline {Shown(run.BuildNumber, run.Uuid)} is {ResultMapper.FlattenState(run.State?.Name, run.State?.Result?.Name, run.State?.Stage?.Name)}."
+            : $"No run has appeared yet for commit {commit}.",
+    };
+
+    /// <summary>What a caller does about a run that was still going when the wait ran out.</summary>
+    private static string StillWaiting(PipelineDetail detail, string followed, TimeSpan budget, bool asTask)
+    {
+        var limit = asTask ? string.Empty : ", the longest a call without MCP tasks waits";
+
+        return $"Still {detail.State} after waiting {Describe(budget)}{limit}: call waitForPipeline again with "
+            + $"pipeline=\"{Shown(detail.BuildNumber, detail.Uuid ?? followed)}\" to keep waiting.";
+    }
+
+    /// <summary>Why a commit's wait ended without a run to report.</summary>
+    private static string NoRunAppeared(string? commit, TimeSpan budget, bool asTask)
+    {
+        const string Causes =
+            "no definition in bitbucket-pipelines.yml matches the commit's branch, or Pipelines is not enabled for "
+            + "this repository. listPipelines shows the runs that do exist.";
+
+        var opening = $"No pipeline run has appeared for commit {commit} after waiting {Describe(budget)}.";
+
+        return asTask
+            ? $"{opening} Either {Causes}"
+            : $"{opening} Bitbucket can take a few seconds to start one after a push: call waitForPipeline again "
+              + $"to keep waiting. If none ever appears, {Causes}";
+    }
+
+    /// <summary>The identifier to quote back: the build number when there is one, as a human would.</summary>
+    private static string? Shown(int? buildNumber, string? uuid) =>
+        buildNumber?.ToString(CultureInfo.InvariantCulture) ?? uuid;
+
+    /// <summary>A budget in the unit a reader thinks of it in.</summary>
+    private static string Describe(TimeSpan budget) => budget < TimeSpan.FromMinutes(2)
+        ? string.Create(CultureInfo.InvariantCulture, $"{budget.TotalSeconds:0} seconds")
+        : string.Create(CultureInfo.InvariantCulture, $"{budget.TotalMinutes:0} minutes");
 
     /// <summary>
     /// Resolves <c>mode</c> against <c>pattern</c>.

@@ -1,8 +1,11 @@
 using System.Net;
 using System.Text;
+using System.Text.Json;
 
+using Bitbucket.Mcp.Http;
 using Bitbucket.Mcp.Tests.Http;
 using Bitbucket.Mcp.Tools;
+using Bitbucket.Mcp.Tools.Models;
 
 using ModelContextProtocol;
 
@@ -697,6 +700,258 @@ public sealed class PipelineToolTests
         Assert.That(exception.Message, Does.Contain("commit hash"));
     }
 
+    /// <summary>
+    /// A run that has already finished is answered at once, in exactly the shape getPipeline gives —
+    /// the wait adds nothing but the waiting.
+    /// </summary>
+    [Test]
+    public async Task WaitingForAFinishedRunAnswersAtOnceWithWhatGetPipelineAnswers()
+    {
+        using var handler = PipelineFixtures.RunInStates(PipelineFixtures.Pipeline);
+        var clock = new ManualTimeProvider();
+        using var client = ToolTestHost.CreateClient(handler, timeProvider: clock);
+
+        var waited = await PipelineReadTools.WaitForPipelineAsync(
+            client,
+            ToolTestHost.CreateOptions(),
+            Repository,
+            Workspace,
+            pipeline: "8173",
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        var read = await PipelineReadTools.GetPipelineAsync(
+            client,
+            ToolTestHost.CreateOptions(),
+            Repository,
+            "8173",
+            Workspace,
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        Assert.That(Serialize(waited), Is.EqualTo(Serialize(read)));
+        Assert.That(clock.Delays, Is.Empty);
+        Assert.That(handler.Requests.Select(request => RequestUrl.Path(request.Uri)), Is.EqualTo(FinishedRunReads));
+    }
+
+    /// <summary>The wait, then getPipeline: each reads the run once and then its steps.</summary>
+    private static readonly string[] FinishedRunReads =
+    [
+        "/2.0/repositories/acme/widgets/pipelines/8173",
+        "/2.0/repositories/acme/widgets/pipelines/8173/steps",
+        "/2.0/repositories/acme/widgets/pipelines/8173",
+        "/2.0/repositories/acme/widgets/pipelines/8173/steps",
+    ];
+
+    /// <summary>
+    /// Called without the Tasks extension — directly, here — the wait is cut short after the
+    /// synchronous budget, and the run comes back as it stands with what to do about it.
+    /// </summary>
+    [Test]
+    public async Task ASynchronousWaitStopsAtItsBudgetAndSaysTheRunIsStillGoing()
+    {
+        using var handler = PipelineFixtures.RunInStates(PipelineFixtures.RunningPipeline);
+        var clock = new ManualTimeProvider();
+        using var client = ToolTestHost.CreateClient(handler, timeProvider: clock);
+
+        var progress = new RecordingProgress();
+
+        var result = await PipelineReadTools.WaitForPipelineAsync(
+            client,
+            ToolTestHost.CreateOptions(),
+            Repository,
+            Workspace,
+            pipeline: "8173",
+            progress: progress,
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        var schedule = PollSchedule.Backoff(TaskExecution.SynchronousBudget);
+
+        Assert.That(result.State, Is.EqualTo("RUNNING"));
+        Assert.That(result.Completed, Is.False);
+        Assert.That(result.Hint, Does.Contain("Still RUNNING after waiting 25 seconds"));
+        Assert.That(result.Hint, Does.Contain("call waitForPipeline again with pipeline=\"8173\""));
+
+        Assert.That(clock.Delays, Is.EqualTo(schedule));
+
+        // One look per delay plus the first, then the steps once.
+        Assert.That(handler.Requests.Count, Is.EqualTo(schedule.Length + 2));
+
+        Assert.That(progress.Values.Select(value => value.Progress), Is.EqualTo(Enumerable.Range(1, schedule.Length).Select(n => (float) n)));
+        Assert.That(progress.Values.Select(value => value.Total), Is.All.EqualTo((float) schedule.Length));
+        Assert.That(progress.Values[0].Message, Is.EqualTo("Pipeline 8173 is RUNNING."));
+    }
+
+    /// <summary>
+    /// A run stopped at a manual step waits for a person, not for time: waiting it out would spend an
+    /// hour of polls on an answer that is already known.
+    /// </summary>
+    [Test]
+    public async Task APausedRunEndsTheWait()
+    {
+        using var handler = new StubHttpMessageHandler();
+        handler.EnqueueJson(PipelineFixtures.PausedPipeline);
+        handler.EnqueueJson(PipelineFixtures.PausedStepPage);
+
+        var clock = new ManualTimeProvider();
+        using var client = ToolTestHost.CreateClient(handler, timeProvider: clock);
+
+        var result = await PipelineReadTools.WaitForPipelineAsync(
+            client,
+            ToolTestHost.CreateOptions(),
+            Repository,
+            Workspace,
+            pipeline: "8173",
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        Assert.That(result.State, Is.EqualTo("PAUSED"));
+        Assert.That(result.Hint, Does.Contain("manual step"));
+        Assert.That(clock.Delays, Is.Empty);
+    }
+
+    /// <summary>
+    /// Right after a push a commit has no run yet. The wait looks for one until it appears, then
+    /// follows that run — by its uuid, so a newer run cannot change what is being waited for.
+    /// </summary>
+    [Test]
+    public async Task WaitingForACommitFollowsItsNewestRunOnceItAppears()
+    {
+        using var handler = new StubHttpMessageHandler();
+        handler.EnqueueJson(PipelineFixtures.EmptyPipelinePage);
+        handler.EnqueueJson(PipelineFixtures.PageOf(PipelineFixtures.RunningPipeline));
+        handler.EnqueueJson(PipelineFixtures.Pipeline);
+        handler.EnqueueJson(PipelineFixtures.StepPage);
+
+        var clock = new ManualTimeProvider();
+        using var client = ToolTestHost.CreateClient(handler, timeProvider: clock);
+
+        var result = await PipelineReadTools.WaitForPipelineAsync(
+            client,
+            ToolTestHost.CreateOptions(),
+            Repository,
+            Workspace,
+            commit: PipelineFixtures.Commit,
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        Assert.That(result.State, Is.EqualTo("FAILED"));
+        Assert.That(result.CommitHash, Is.EqualTo(PipelineFixtures.Commit));
+
+        var requests = handler.Requests;
+        Assert.That(requests.Count, Is.EqualTo(4));
+
+        foreach (var list in requests.Take(2))
+        {
+            Assert.That(RequestUrl.Path(list.Uri), Is.EqualTo("/2.0/repositories/acme/widgets/pipelines"));
+            Assert.That(list.Uri!.Query, Does.Contain($"target.commit.hash={PipelineFixtures.Commit}"));
+            Assert.That(list.Uri.Query, Does.Contain("sort=-created_on"));
+            Assert.That(list.Uri.Query, Does.Contain("pagelen=1"));
+        }
+
+        Assert.That(RequestUrl.Path(requests[2].Uri), Is.EqualTo("/2.0/repositories/acme/widgets/pipelines/%7Bc1db2bb8-6168-4675-b85a-e95f450523f9%7D"));
+        Assert.That(clock.Delays, Is.EqualTo(PollSchedule.Backoff(TaskExecution.SynchronousBudget)[..2]));
+    }
+
+    /// <summary>
+    /// A commit that never gets a run is not a build that is taking long: it is a repository with
+    /// no matching pipeline, or without Pipelines at all, and the answer has to say so.
+    /// </summary>
+    [Test]
+    public async Task ACommitWhoseRunNeverAppearsIsAnsweredWithWhy()
+    {
+        using var handler = new StubHttpMessageHandler
+        {
+            Fallback = _ => StubHttpMessageHandler.CreateResponse(HttpStatusCode.OK, PipelineFixtures.EmptyPipelinePage),
+        };
+
+        var clock = new ManualTimeProvider();
+        using var client = ToolTestHost.CreateClient(handler, timeProvider: clock);
+
+        var exception = await Expect.ThrowsAsync<McpException>(() => PipelineReadTools.WaitForPipelineAsync(
+            client,
+            ToolTestHost.CreateOptions(),
+            Repository,
+            Workspace,
+            commit: PipelineFixtures.Commit,
+            cancellationToken: TestContext.CurrentContext.CancellationToken));
+
+        Assert.That(exception.Message, Does.StartWith($"No pipeline run has appeared for commit {PipelineFixtures.Commit} after waiting 25 seconds."));
+        Assert.That(exception.Message, Does.Contain("bitbucket-pipelines.yml"));
+        Assert.That(exception.Message, Does.Contain("Pipelines is not enabled"));
+        Assert.That(handler.Requests.Count, Is.EqualTo(PollSchedule.Backoff(TaskExecution.SynchronousBudget).Length + 1));
+    }
+
+    [Test]
+    public async Task WaitingNeedsAPipelineOrACommit()
+    {
+        using var handler = new StubHttpMessageHandler();
+        using var client = ToolTestHost.CreateClient(handler);
+
+        var exception = await Expect.ThrowsAsync<McpException>(() => PipelineReadTools.WaitForPipelineAsync(
+            client,
+            ToolTestHost.CreateOptions(),
+            Repository,
+            Workspace,
+            cancellationToken: TestContext.CurrentContext.CancellationToken));
+
+        Assert.That(exception.Message, Does.StartWith("waitForPipeline needs pipeline or commit"));
+        Assert.That(handler.Requests, Is.Empty);
+    }
+
+    [Test]
+    public async Task WaitingRefusesAPipelineAndACommitTogether()
+    {
+        using var handler = new StubHttpMessageHandler();
+        using var client = ToolTestHost.CreateClient(handler);
+
+        var exception = await Expect.ThrowsAsync<McpException>(() => PipelineReadTools.WaitForPipelineAsync(
+            client,
+            ToolTestHost.CreateOptions(),
+            Repository,
+            Workspace,
+            pipeline: "8173",
+            commit: PipelineFixtures.Commit,
+            cancellationToken: TestContext.CurrentContext.CancellationToken));
+
+        Assert.That(exception.Message, Does.StartWith("Pass pipeline or commit, not both"));
+        Assert.That(handler.Requests, Is.Empty);
+    }
+
+    /// <summary>The caller's cancellation ends the wait where it stands, as cancellation and not as an error.</summary>
+    [Test]
+    public async Task CancellingAWaitStopsItAsCancellation()
+    {
+        using var handler = PipelineFixtures.RunInStates(PipelineFixtures.RunningPipeline);
+        using var client = ToolTestHost.CreateClient(handler, timeProvider: new StalledTimeProvider());
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(TestContext.CurrentContext.CancellationToken);
+
+        var waiting = PipelineReadTools.WaitForPipelineAsync(
+            client,
+            ToolTestHost.CreateOptions(),
+            Repository,
+            Workspace,
+            pipeline: "8173",
+            cancellationToken: cancellation.Token);
+
+        for (var attempt = 0; attempt < 500 && handler.Requests.Count == 0; attempt++)
+        {
+            await Task.Delay(10, TestContext.CurrentContext.CancellationToken);
+        }
+
+        await cancellation.CancelAsync();
+
+        _ = await Expect.CatchAsync<OperationCanceledException>(() => waiting);
+        Assert.That(handler.Requests, Has.Exactly(1).Items);
+    }
+
+    private static string Serialize(PipelineDetail detail) =>
+        JsonSerializer.Serialize(detail, BitbucketToolJsonContext.Default.PipelineDetail);
+
+    /// <summary>Records progress synchronously, unlike <see cref="Progress{T}"/>, which posts to the thread pool.</summary>
+    private sealed class RecordingProgress : IProgress<ProgressNotificationValue>
+    {
+        internal List<ProgressNotificationValue> Values { get; } = [];
+
+        public void Report(ProgressNotificationValue value) => Values.Add(value);
+    }
+
     private static HttpResponseMessage PartialContent(string body, long from, long total)
     {
         var response = StubHttpMessageHandler.CreateResponse(HttpStatusCode.PartialContent, body, "text/plain");
@@ -869,4 +1124,79 @@ internal static class PipelineFixtures
           ]
         }
         """;
+
+    /// <summary>The commit <see cref="Pipeline"/> and its earlier states ran on.</summary>
+    internal const string Commit = "cbdb1c937854dda0367163e91df93f55356e79cd";
+
+    /// <summary><see cref="Pipeline"/> while it is still running.</summary>
+    internal const string RunningPipeline = """
+        {
+          "uuid": "{c1db2bb8-6168-4675-b85a-e95f450523f9}",
+          "build_number": 8173,
+          "created_on": "2026-09-08T23:55:57.826992388Z",
+          "state": { "name": "IN_PROGRESS", "stage": { "name": "RUNNING" } },
+          "target": { "ref_type": "branch", "ref_name": "master", "commit": { "hash": "cbdb1c937854dda0367163e91df93f55356e79cd" } },
+          "trigger": { "name": "PUSH" }
+        }
+        """;
+
+    /// <summary><see cref="Pipeline"/> stopped at a manual step, which only a person can start.</summary>
+    internal const string PausedPipeline = """
+        {
+          "uuid": "{c1db2bb8-6168-4675-b85a-e95f450523f9}",
+          "build_number": 8173,
+          "created_on": "2026-09-08T23:55:57.826992388Z",
+          "state": { "name": "IN_PROGRESS", "stage": { "name": "PAUSED" } },
+          "target": { "ref_type": "branch", "ref_name": "master", "commit": { "hash": "cbdb1c937854dda0367163e91df93f55356e79cd" } },
+          "trigger": { "name": "PUSH" }
+        }
+        """;
+
+    /// <summary>The steps of <see cref="PausedPipeline"/>: one passed, and the manual one nobody has started.</summary>
+    internal const string PausedStepPage = """
+        {
+          "size": 2,
+          "values": [
+            {
+              "uuid": "{951411fa-aa47-472c-80ce-4f4f4899d1b3}",
+              "name": "Test and Build",
+              "state": { "name": "COMPLETED", "result": { "name": "SUCCESSFUL" } }
+            },
+            {
+              "uuid": "{951411fa-aa47-472c-80ce-4f4f4899d1b4}",
+              "name": "Deploy",
+              "state": { "name": "PENDING" }
+            }
+          ]
+        }
+        """;
+
+    /// <summary>A commit with no run, as the list answers right after a push.</summary>
+    internal const string EmptyPipelinePage = """{ "size": 0, "values": [] }""";
+
+    /// <summary>One run, as the list answers when it is filtered to a commit.</summary>
+    internal static string PageOf(string pipeline) => $$"""{ "size": 1, "values": [ {{pipeline}} ] }""";
+
+    /// <summary>
+    /// A transport for a wait: each read of the run answers the next of <paramref name="states"/>,
+    /// the last one for good, and a read of its steps answers <see cref="StepPage"/>.
+    /// </summary>
+    internal static StubHttpMessageHandler RunInStates(params string[] states)
+    {
+        var handler = new StubHttpMessageHandler();
+        var looks = 0;
+
+        handler.Fallback = request =>
+        {
+            if (request.RequestUri!.AbsolutePath.EndsWith("/steps", StringComparison.Ordinal))
+            {
+                return StubHttpMessageHandler.CreateResponse(HttpStatusCode.OK, StepPage);
+            }
+
+            var look = Interlocked.Increment(ref looks) - 1;
+            return StubHttpMessageHandler.CreateResponse(HttpStatusCode.OK, states[Math.Min(look, states.Length - 1)]);
+        };
+
+        return handler;
+    }
 }

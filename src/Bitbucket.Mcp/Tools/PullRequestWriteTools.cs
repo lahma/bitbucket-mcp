@@ -9,6 +9,7 @@ using Bitbucket.Mcp.Http.Models;
 using Bitbucket.Mcp.Tools.Models;
 
 using ModelContextProtocol;
+using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 
 namespace Bitbucket.Mcp.Tools;
@@ -701,8 +702,9 @@ internal sealed class PullRequestWriteTools
         "and call getPullRequestMergeability for what still blocks it (approvals, builds, tasks, conflicts, " +
         "permissions), before calling. A strategy the repository has disabled is rejected, not substituted, " +
         "and a conflicting pull request fails with a 409 rather than merging partially. When Bitbucket merges " +
-        "in the background or through a merge queue, this waits up to 25 seconds; a merge that has not landed " +
-        "by then comes back with state QUEUED and must not be merged again.")]
+        "in the background or through a merge queue, this waits up to 25 seconds, or up to 30 minutes when the " +
+        "client runs it as an MCP task; a merge that has not landed by then comes back with state QUEUED and " +
+        "must not be merged again.")]
     public static async Task<MergeResult> MergePullRequestAsync(
         BitbucketApiClient client,
         BitbucketMcpOptions options,
@@ -718,6 +720,7 @@ internal sealed class PullRequestWriteTools
         string? message = null,
         [Description("Delete the source branch after merging. Omit to use the pull request's own close_source_branch setting.")]
         bool? closeSourceBranch = null,
+        RequestContext<CallToolRequestParams>? request = null,
         IProgress<ProgressNotificationValue>? progress = null,
         CancellationToken cancellationToken = default)
     {
@@ -726,6 +729,12 @@ internal sealed class PullRequestWriteTools
         var slug = ToolDefaults.RequireRepository(repository);
         var resolvedWorkspace = ToolDefaults.ResolveWorkspace(workspace, options);
         var id = ToolDefaults.RequirePullRequestId(pullRequestId);
+
+        // D28: as a task the client polls, so a queued merge can be followed until it lands;
+        // answered synchronously the wait stays the 25 seconds it has always been.
+        var pollDelays = TaskExecution.RunsAsTask(request)
+            ? PollSchedule.Backoff(TaskExecution.MergeTaskBudget)
+            : BitbucketApiClient.MergeTaskPollDelays;
 
         var body = new MergeRequest
         {
@@ -745,6 +754,7 @@ internal sealed class PullRequestWriteTools
                     id,
                     body,
                     progress is null ? null : wait => progress.Report(MergeProgress(wait)),
+                    pollDelays,
                     cancellationToken)
                 .ConfigureAwait(false);
 

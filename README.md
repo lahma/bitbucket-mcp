@@ -4,17 +4,18 @@
 
 A self-owned [Model Context Protocol](https://modelcontextprotocol.io) server for **Bitbucket
 Cloud**, covering the full pull-request lifecycle and Bitbucket Pipelines build diagnosis in
-twenty-two tools — list, read, diff, comment, edit, resolve, task, review, create, update, check what
-blocks a merge, merge (merge queues included), decline, and then find the failing build, the failing
+twenty-three tools — list, read, diff, comment, edit, resolve, task, review, create, update, check what
+blocks a merge, merge (merge queues included), decline, and then wait for the build, find the failing
 step and the line of its log that explains it. It includes the gaps in Atlassian's own Bitbucket
 tools (update, decline, request changes, unapprove, diffstat, inline comments, comment edits, thread
 resolution, tasks, build statuses, mergeability, default reviewers, pipeline logs, code insights). It is written in C# on .NET 10 and ships as a Native AOT binary per platform: one
-self-contained executable, about 18 MB on win-x64 (6 MB in the release archive), starting in
+self-contained executable, about 20 MB on win-x64 (7 MB in the release archive), starting in
 roughly ten milliseconds. The point of the project is a supply chain one person can actually audit
-— four direct package references over a transitive closure of seventeen, every one of them from
+— five direct package references over a transitive closure of seventeen, every one of them from
 Microsoft or the official MCP organisation:
-[`ModelContextProtocol`](https://www.nuget.org/packages/ModelContextProtocol) (pinned exactly to
-2.4.0), `Microsoft.Extensions.DependencyInjection`, `Microsoft.Extensions.Logging.Console` and
+[`ModelContextProtocol`](https://www.nuget.org/packages/ModelContextProtocol) and its Tasks
+extension `ModelContextProtocol.Extensions.Tasks` (both pinned exactly to 2.4.0),
+`Microsoft.Extensions.DependencyInjection`, `Microsoft.Extensions.Logging.Console` and
 `System.Security.Cryptography.ProtectedData`. Tool names follow Atlassian's camelCase verbNoun
 convention, so it sits alongside the official Atlassian MCP server without a naming clash. MIT
 licensed.
@@ -41,17 +42,25 @@ Bitbucket Data Center is explicitly out of scope.
 | `addPullRequestTask` | Adds a task — one tracked item of work, optionally hung off a comment. Bitbucket counts these, and a repository can require them resolved before merging. | write, **not** destructive |
 | `updatePullRequestTask` | Ticks a task off, reopens it, or rewrites its text. | write, **not** destructive, idempotent |
 | `setPullRequestReviewStatus` | Sets the authenticated user's own review state: `APPROVED`, `CHANGES_REQUESTED` or `UNAPPROVED` (clears both flags). | write, **not** destructive, idempotent |
-| `mergePullRequest` | Merges a pull request into its destination branch, with an optional merge strategy. When Bitbucket merges in the background or through a merge queue it waits up to 25 seconds, reporting progress; a merge still under way comes back `QUEUED`, never as a failure. | write, destructive |
+| `mergePullRequest` | Merges a pull request into its destination branch, with an optional merge strategy. When Bitbucket merges in the background or through a merge queue it waits up to 25 seconds, reporting progress — up to 30 minutes when the client runs it as an MCP task; a merge still under way comes back `QUEUED`, never as a failure. | write, destructive |
 | `declinePullRequest` | Declines a pull request, closing it without merging. | write, destructive |
 | `listPipelines` | Lists a repository's pipeline runs, newest first, filterable by branch, commit or state — the answer to "is CI green?", and the bridge from a pull request to its builds. | read-only, idempotent |
 | `getPipeline` | Reads one run with its steps: which step failed, its `errorMessage`, and the `stepUuid` to read next. Often the whole answer without touching a log. With `includeTestReport`, also says how many of the failed step's tests passed, failed, errored and were skipped. | read-only, idempotent |
+| `waitForPipeline` | Waits for one run — named, or the newest of a commit just pushed — to finish, and returns it as `getPipeline` does. One call instead of polling: an MCP task the client polls for up to an hour, or an answer within 25 seconds for a client without tasks. | read-only, idempotent |
 | `getPipelineStepLog` | Reads a step's build log — the **end** by default, where a step running under `set -e` reports what broke, or the lines matching `pattern` anywhere in it. Always truncated, always visibly. | read-only, idempotent |
 | `listCodeInsights` | Lists a commit's Code Insights reports and the file-and-line findings behind the failing ones — the one build signal that points at the code rather than at a log. | read-only, idempotent |
 
-The four pipeline tools are read-only by design: running or stopping a build needs a write scope on
+The five pipeline tools are read-only by design: running or stopping a build needs a write scope on
 top of the read one and spends the workspace's build minutes, and the problem they exist for is
 diagnosis. Reading pipelines does need one scope the pull-request tools do not — see
 *[Authentication](#authentication)*.
+
+Two tools wait on Bitbucket: `waitForPipeline` for a run to finish, and `mergePullRequest` for a
+merge queue. A client that supports MCP tasks — the `io.modelcontextprotocol/tasks` extension on
+protocol 2026-07-28, which Claude Code has from v2.1.304 — gets a task back at once and polls it
+itself, so the model spends no turns waiting: a run is followed for up to an hour, a queued merge
+for up to 30 minutes. Every other tool always answers directly, and every client gets all of them:
+without tasks the two waits are cut at 25 seconds and report how far they got.
 
 Every tool is annotated open-world (it talks to a live Bitbucket workspace) and returns structured
 content. `Destructive` defaults to *true* in the MCP SDK, so the six write tools that do not
@@ -288,7 +297,7 @@ Choose **Bitbucket** as the app, then grant all four of these scopes:
 
 Add `read:pipeline:bitbucket` as a fifth if you want the pipeline tools. Reading Bitbucket
 Pipelines is a separate permission from reading the repository, so a token holding only the four
-above answers 403 on `listPipelines`, `getPipeline` and `getPipelineStepLog` — `listCodeInsights`
+above answers 403 on `listPipelines`, `getPipeline`, `waitForPipeline` and `getPipelineStepLog` — `listCodeInsights`
 keeps working, because it reads the commit rather than the pipeline.
 
 The `:bitbucket` suffix is part of the scope id, not a description of it. The scopes do **not**
@@ -537,21 +546,32 @@ A review, end to end:
    `mergePullRequest` either merges, or — when Bitbucket merges in the background or holds the pull
    request in its branch's merge queue — waits up to 25 seconds and answers `QUEUED`. A queued merge
    is under way: do not merge again, and follow it with `getPullRequest` until it shows `MERGED`.
+   Run as an MCP task, it follows the queue itself, for up to 30 minutes.
 
-10. **When the build is red, find out why.**
+10. **Wait for the build, and when it is red, find out why.**
+
+    ```text
+    waitForPipeline { "repository": "my-repo", "commit": "cbdb1c937854dda0367163e91df93f55356e79cd" }
+    ```
+
+    One call after a push, instead of polling: it picks up the commit's run once Bitbucket has
+    created it and returns it finished. A client without MCP tasks gets an answer within 25 seconds,
+    and while `completed` is `false` the hint names the `pipeline` to call again with. For a run that
+    is already over, `listPipelines` finds it and `getPipeline` reads it:
 
     ```text
     listPipelines { "repository": "my-repo", "targetBranch": "feature/clamp" }
     getPipeline   { "repository": "my-repo", "pipeline": "8173" }
     ```
 
-    `getPipeline` returns the run's steps, `failedStepUuid`, and each step's `errorMessage` — which
-    is frequently the whole answer ("the step timed out", "the image could not be pulled") without
-    reading a log at all. When the failed step runs tests, `"includeTestReport": true` adds its
-    test report: how many tests passed, failed, errored and were skipped. Pipelines builds that
-    report from the JUnit-style XML a step leaves in `test-results/`, `test-reports/`,
-    `surefire-reports/`, `failsafe-reports/` or `TestResults/`. It names no tests, so when some
-    failed, the log search below finds them. When neither answers the question, the log is next:
+    Both return the run's steps, `failedStepUuid`, and each step's `errorMessage` — which is
+    frequently the whole answer ("the step timed out", "the image could not be pulled") without
+    reading a log at all. When the failed step runs tests, `getPipeline` with
+    `"includeTestReport": true` adds its test report: how many tests passed, failed, errored and
+    were skipped. Pipelines builds that report from the JUnit-style XML a step leaves in
+    `test-results/`, `test-reports/`, `surefire-reports/`, `failsafe-reports/` or `TestResults/`. It
+    names no tests, so when some failed, the log search below finds them. When neither answers the
+    question, the log is next:
 
     ```text
     getPipelineStepLog {
@@ -838,10 +858,10 @@ stderr; MCP clients usually surface it in a server log pane.
   `api.bitbucket.org`. A redirect anywhere else is still followed, but as an anonymous request. The
   header is never set on the `HttpClient` itself, so nothing can leak by default.
 
-- **The supply chain is four direct package references**, resolving to a transitive closure of
+- **The supply chain is five direct package references**, resolving to a transitive closure of
   seventeen — every one of them from Microsoft or the official MCP organisation. All of it is
-  centrally pinned in `Directory.Packages.props` with transitive pinning on, and the MCP SDK is
-  pinned to an exact version. Adding one requires a recorded decision in
+  centrally pinned in `Directory.Packages.props` with transitive pinning on, and the MCP SDK and its
+  Tasks extension are pinned to an exact version. Adding one requires a recorded decision in
   [AGENTS.md](AGENTS.md). Builds are deterministic and SourceLink-enabled, so a release binary can
   be traced back to the commit it came from.
 

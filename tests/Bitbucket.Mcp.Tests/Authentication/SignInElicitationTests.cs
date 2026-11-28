@@ -6,6 +6,7 @@ using Bitbucket.Mcp.Http;
 using Bitbucket.Mcp.Tests.Tools;
 
 using ModelContextProtocol.Client;
+using ModelContextProtocol.Extensions.Tasks;
 using ModelContextProtocol.Protocol;
 
 namespace Bitbucket.Mcp.Tests.Authentication;
@@ -125,6 +126,85 @@ public sealed class SignInElicitationTests
         Assert.That(signIn.Api.Requests, Is.Empty);
     }
 
+    /// <summary>
+    /// A wait run as an MCP task (D28) that needs the sign-in. The link cannot ride on the call's
+    /// result, which was the task, so it becomes the task's input request: <c>tasks/get</c> answers
+    /// <c>input_required</c> with the URL elicitation, the client answers it with
+    /// <c>tasks/update</c> — what Claude Code does — and the task completes once the browser lands on
+    /// the listener.
+    /// </summary>
+    [Test]
+    public async Task AWaitRunAsATaskSendsTheSignInLinkAsTheTasksInputRequest()
+    {
+        using var signIn = new SignInContext(PipelineFixtures.Pipeline, PipelineFixtures.StepPage);
+        var clientBrowser = FakeBrowser.GrantingCode("client-code", Token);
+        var client = new SignInClient("2026-07-28", urlMode: true, answer: "accept", clientBrowser);
+
+        await using var server = await InMemoryServer.StartAsync(signIn.CreateApiClient, clientOptions: client.Options);
+
+        var answer = await server.Client.CallToolAsTaskAsync(
+            new CallToolRequestParams
+            {
+                Name = "waitForPipeline",
+                Arguments = new Dictionary<string, System.Text.Json.JsonElement>
+                {
+                    ["workspace"] = InMemoryServer.Json("\"acme\""),
+                    ["repository"] = InMemoryServer.Json("\"widgets\""),
+                    ["pipeline"] = InMemoryServer.Json("\"8173\""),
+                },
+            },
+            Token);
+
+        var taskId = Expect.NotNull(answer.TaskCreated).TaskId;
+
+        var waiting = Expect.NotNull(await PollAsync<InputRequiredTaskResult>(server.Client, taskId));
+        var request = Expect.Single(waiting.InputRequests!.Values);
+
+        Assert.That(request.Method, Is.EqualTo(RequestMethods.ElicitationCreate));
+        Assert.That(request.ElicitationParams?.Mode, Is.EqualTo("url"));
+        Assert.That(request.ElicitationParams?.Url, Does.StartWith("https://bitbucket.org/site/oauth2/authorize?"));
+
+        var responses = await server.Client.ResolveInputRequestsAsync(waiting.InputRequests, Token);
+        var update = new UpdateTaskRequestParams { TaskId = taskId };
+        update.InputResponses = responses;
+        _ = await server.Client.UpdateTaskAsync(update, Token);
+
+        var completed = Expect.NotNull(await PollAsync<CompletedTaskResult>(server.Client, taskId));
+
+        Assert.That(completed.Result.TryGetProperty("isError", out var isError) && isError.GetBoolean(), Is.False, completed.Result.GetRawText());
+        Assert.That(completed.Result.GetProperty("structuredContent").GetProperty("state").GetString(), Is.EqualTo("FAILED"));
+
+        // The link went to the client, whose browser opened it; the server opened none of its own.
+        Assert.That(Expect.Single(client.Elicitations).Url, Is.EqualTo(request.ElicitationParams?.Url));
+        Assert.That(clientBrowser.OpenedUrl, Is.EqualTo(request.ElicitationParams?.Url));
+        Assert.That(signIn.ServerBrowser.OpenedUrl, Is.Null);
+        Assert.That(AuthTestSupport.ParseForm(Expect.Single(signIn.TokenEndpoint.Requests).Body)["code"], Is.EqualTo("client-code"));
+        Assert.That(signIn.Api.Requests[0].Headers["Authorization"], Is.EqualTo("Bearer access-signed-in"));
+
+        await clientBrowser.Callback;
+    }
+
+    /// <summary>Polls a task until it reads as <typeparamref name="T"/>, or fails the test if it ends otherwise.</summary>
+    private static async Task<T?> PollAsync<T>(McpClient client, string taskId)
+        where T : GetTaskResult
+    {
+        for (var poll = 0; poll < 1_000; poll++)
+        {
+            var state = await client.GetTaskAsync(taskId, Token);
+
+            if (state is T wanted)
+            {
+                return wanted;
+            }
+
+            Assert.That(state, Is.TypeOf<WorkingTaskResult>(), $"The task read as {state.GetType().Name} while waiting for {typeof(T).Name}.");
+            await Task.Delay(10, Token);
+        }
+
+        Assert.Fail($"Task {taskId} never read as {typeof(T).Name}.");
+        return null;
+    }
+
     private static CancellationToken Token => TestContext.CurrentContext.CancellationToken;
 
     private static readonly (string Name, string Json)[] PullRequest42 =
@@ -146,7 +226,11 @@ public sealed class SignInElicitationTests
         private readonly TempTokenDirectory _temp = new();
         private readonly List<IDisposable> _owned = [];
 
-        internal SignInContext()
+        /// <param name="apiResponses">
+        /// What Bitbucket answers once the call is signed in, in order; one pull request when none are
+        /// given.
+        /// </param>
+        internal SignInContext(params string[] apiResponses)
         {
             // A short bound, so that a flow that never completes fails the test in seconds rather
             // than sitting out the three-minute default.
@@ -156,7 +240,10 @@ public sealed class SignInElicitationTests
             };
 
             TokenEndpoint.EnqueueJson(AuthTestSupport.TokenResponseJson("access-signed-in"));
-            Api.EnqueueJson(ToolFixtures.PullRequestDetail);
+            foreach (var response in apiResponses is [] ? [ToolFixtures.PullRequestDetail] : apiResponses)
+            {
+                Api.EnqueueJson(response);
+            }
         }
 
         internal BitbucketMcpOptions Options { get; }

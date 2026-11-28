@@ -9,6 +9,9 @@
   <ItemGroup Label="App">
     <!-- Exact pin: the MCP SDK's AOT/serializer contract is verified against this version only. -->
     <PackageVersion Include="ModelContextProtocol" Version="[2.4.0]" />
+    <!-- D28: the Tasks extension, pinned exactly with the SDK it extends: its own only dependency
+         is ModelContextProtocol [2.4.0], so the two only ever move together. -->
+    <PackageVersion Include="ModelContextProtocol.Extensions.Tasks" Version="[2.4.0]" />
     <PackageVersion Include="Microsoft.Extensions.DependencyInjection" Version="10.0.15" />
     <PackageVersion Include="Microsoft.Extensions.Logging.Console" Version="10.0.15" />
     <PackageVersion Include="System.Security.Cryptography.ProtectedData" Version="10.0.15" />

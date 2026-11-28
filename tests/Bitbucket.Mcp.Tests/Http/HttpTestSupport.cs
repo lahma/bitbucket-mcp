@@ -198,6 +198,28 @@ internal sealed class ManualTimeProvider : TimeProvider
 }
 
 /// <summary>
+/// A <see cref="TimeProvider"/> whose timers never fire, so a wait on it ends only when it is
+/// cancelled — which is the one thing a cancellation test needs to be sure of.
+/// </summary>
+internal sealed class StalledTimeProvider : TimeProvider
+{
+    /// <inheritdoc />
+    public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) =>
+        new NeverTimer();
+
+    private sealed class NeverTimer : ITimer
+    {
+        public bool Change(TimeSpan dueTime, TimeSpan period) => true;
+
+        public void Dispose()
+        {
+        }
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+}
+
+/// <summary>
 /// Reads a recorded request URL back apart.
 /// </summary>
 /// <remarks>
