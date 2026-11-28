@@ -206,6 +206,31 @@ public sealed class TaskToolTests
     }
 
     /// <summary>
+    /// An argument the SDK cannot bind fails inside the task, after it was created. The task ends
+    /// with an error at once rather than staying working until its time-to-live runs out — the SDK
+    /// swallows only a protocol exception there, and a binding failure is not one. The text is the
+    /// SDK's own, the same a synchronous call gets.
+    /// </summary>
+    [TestCase("pipeline", "42")]
+    [TestCase("repository", "true")]
+    public async Task AnArgumentOfTheWrongTypeEndsTheTaskWithAnError(string name, string json)
+    {
+        using var handler = new StubHttpMessageHandler();
+        await using var server = await StartAsync(handler, new ManualTimeProvider());
+
+        var call = WaitForPipeline(pipeline: "8173");
+        call.Arguments![name] = Json(json);
+
+        var answer = await server.Client.CallToolAsTaskAsync(call, TestContext.CurrentContext.CancellationToken);
+        var result = answer.IsTask ? await FinishAsync(server.Client, Expect.NotNull(answer.TaskCreated).TaskId) : default;
+
+        Assert.That(answer.IsTask, Is.True);
+        Assert.That(result.GetProperty("isError").GetBoolean(), Is.True);
+        Assert.That(result.GetProperty("content")[0].GetProperty("text").GetString(), Does.Contain("waitForPipeline"));
+        Assert.That(handler.Requests, Is.Empty);
+    }
+
+    /// <summary>
     /// tasks/cancel arrives at the tool as cancellation: the wait stops where it is, and the task
     /// reads as cancelled rather than as finished or failed.
     /// </summary>
