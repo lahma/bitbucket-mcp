@@ -50,7 +50,8 @@ internal sealed class BitbucketApiClient : IDisposable
     internal static readonly Uri DefaultBaseAddress = new("https://api.bitbucket.org/2.0/");
 
     /// <summary>
-    /// What one exchange with Bitbucket may take, retries included (<see cref="RequestTimeoutHandler"/>).
+    /// What one exchange with Bitbucket may take, its retries and its response body included
+    /// (<see cref="RequestTimeoutHandler"/>).
     /// Generous because a large diffstat is genuinely slow; the connect phase is bounded far more
     /// tightly by the transport.
     /// </summary>
@@ -1858,6 +1859,12 @@ internal sealed class BitbucketApiClient : IDisposable
         }
         catch (IOException)
         {
+            return string.Empty;
+        }
+        catch (OperationCanceledException ex) when (ex.InnerException is TimeoutException && !cancellationToken.IsCancellationRequested)
+        {
+            // The request timeout ran out while the body was still arriving; the status is still
+            // the answer.
             return string.Empty;
         }
     }

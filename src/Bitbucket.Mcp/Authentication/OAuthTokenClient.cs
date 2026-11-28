@@ -50,8 +50,9 @@ internal sealed class OAuthTokenClient : IDisposable
     internal const string InvalidGrantError = "invalid_grant";
 
     /// <summary>
-    /// Whole-request timeout. Short: a sign-in already blocks a tool call, and the token endpoint
-    /// either answers quickly or is not going to.
+    /// What one exchange with the token endpoint may take, its retries and its response body included
+    /// (<see cref="RequestTimeoutHandler"/>). Short: a sign-in already blocks a tool call, and the
+    /// token endpoint either answers quickly or is not going to.
     /// </summary>
     private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(30);
 
@@ -77,12 +78,14 @@ internal sealed class OAuthTokenClient : IDisposable
     /// <param name="transport">The innermost handler. Disposed with this client.</param>
     /// <param name="tokenEndpoint">Overrides <see cref="DefaultTokenEndpoint"/>.</param>
     /// <param name="timeProvider">Clock and delay source for <see cref="RetryHandler"/>.</param>
+    /// <param name="requestTimeout">Overrides <see cref="RequestTimeout"/>.</param>
     internal OAuthTokenClient(
         BitbucketMcpOptions options,
         ILoggerFactory loggerFactory,
         HttpMessageHandler transport,
         Uri? tokenEndpoint = null,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        TimeSpan? requestTimeout = null)
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(loggerFactory);
@@ -97,9 +100,16 @@ internal sealed class OAuthTokenClient : IDisposable
             InnerHandler = transport,
         };
 
-        _httpClient = new HttpClient(retry, disposeHandler: true)
+        var timeout = new RequestTimeoutHandler(requestTimeout ?? RequestTimeout)
         {
-            Timeout = RequestTimeout,
+            InnerHandler = retry,
+        };
+
+        _httpClient = new HttpClient(timeout, disposeHandler: true)
+        {
+            // Infinite: under ResponseHeadersRead, which every request here is sent with, this one
+            // would end at the headers. RequestTimeoutHandler bounds the body as well.
+            Timeout = Timeout.InfiniteTimeSpan,
         };
 
         _httpClient.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
@@ -294,6 +304,12 @@ internal sealed class OAuthTokenClient : IDisposable
         }
         catch (Exception ex) when (ex is HttpRequestException or IOException)
         {
+            return string.Empty;
+        }
+        catch (OperationCanceledException ex) when (ex.InnerException is TimeoutException && !cancellationToken.IsCancellationRequested)
+        {
+            // The request timeout ran out while the body was still arriving; the status is still
+            // the answer.
             return string.Empty;
         }
     }

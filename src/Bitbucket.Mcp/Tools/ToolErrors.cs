@@ -132,11 +132,11 @@ internal static class ToolErrors
         }
         catch (OperationCanceledException timeout)
         {
-            // A timeout — RequestTimeoutHandler's, or an HttpClient's own, such as the token
-            // endpoint's. Both wrap a TimeoutException, which is the one reliable mark: HttpClient
-            // stamps its timeout with its own, cancelled, token, so the token alone reads as a
-            // cancellation. Rethrowing it as one tells the caller they cancelled a call they were
-            // waiting on, which is both wrong and unactionable.
+            // A timeout — RequestTimeoutHandler's, or an HttpClient's own. Both wrap a
+            // TimeoutException, which is the one reliable mark: HttpClient stamps its timeout with
+            // its own, cancelled, token, so the token alone reads as a cancellation. Rethrowing it
+            // as one tells the caller they cancelled a call they were waiting on, which is both
+            // wrong and unactionable.
             throw new McpException(Timeout(context), timeout);
         }
         catch (McpException)
