@@ -37,7 +37,7 @@ for one person to audit — treat that as a hard constraint, not a preference.
 6. LF line endings everywhere (`.gitattributes` enforces it). `TreatWarningsAsErrors` is on —
    the compiler and analyzers are the lint step.
 
-## Design decisions (D1–D27)
+## Design decisions (D1–D29)
 
 | # | Decision |
 |---|---|
