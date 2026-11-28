@@ -17,7 +17,8 @@ namespace Bitbucket.Mcp.Pipelines;
 /// <b>Memory is bounded by the budget, not by the log.</b> Bitbucket's own documentation calls
 /// these files "potentially very large", and the tail path is reached with a whole log on the wire
 /// whenever storage declines the <c>Range</c> header. Every method here therefore streams and keeps
-/// at most a fixed ring; nothing reads to the end into a string.
+/// at most a fixed ring; nothing reads to the end into a string. A search reads a line at a time,
+/// and keeps at most <see cref="SearchedLineLength"/> characters of one, however long it is.
 /// </para>
 /// <para>
 /// The one rule, shared with <see cref="Diffs.DiffTruncator"/>: <b>truncation is always visible</b>.
@@ -45,6 +46,13 @@ internal static class LogReducer
 
     /// <summary>Bytes read from the network at a time. Unrelated to the budget.</summary>
     private const int ReadChunk = 16 * 1024;
+
+    /// <summary>
+    /// The most of one line a search reads, in characters. A line longer than this is searched in
+    /// its first 1,048,576 characters only, and the result says so: a build step that echoes a
+    /// minified bundle or a base64 artefact can print a single line of many megabytes.
+    /// </summary>
+    internal const int SearchedLineLength = 1024 * 1024;
 
     /// <summary>Reads the end of <paramref name="stream"/>, keeping at most the given budgets.</summary>
     /// <param name="stream">The log body. Consumed to the end — that is what makes the tail the tail.</param>
@@ -269,9 +277,17 @@ internal static class LogReducer
     /// surrounding context.
     /// </summary>
     /// <remarks>
+    /// <para>
     /// <paramref name="pattern"/> is matched as a literal, case-insensitive substring and never as a
     /// regular expression: the argument arrives from a model, and an unbounded backtracking pattern
     /// over a multi-megabyte log is a denial of service against the server that fetched it.
+    /// </para>
+    /// <para>
+    /// Lines end at LF, CR or CRLF, as <see cref="StreamReader.ReadLineAsync(CancellationToken)"/>
+    /// has them. Each is read up to <see cref="SearchedLineLength"/> characters, and a context line
+    /// held for the next match is kept only up to the character budget: one longer than that cannot
+    /// be shown anyway, and keeping it whole would make the memory the context costs depend on the log.
+    /// </para>
     /// </remarks>
     internal static async Task<LogExcerpt> SearchAsync(
         Stream stream,
@@ -286,6 +302,7 @@ internal static class LogReducer
         ArgumentException.ThrowIfNullOrWhiteSpace(pattern);
 
         using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: false);
+        var lines = new LineReader(reader, SearchedLineLength);
 
         var before = contextLines > 0 ? new string[contextLines] : [];
         var buffered = 0;
@@ -302,19 +319,26 @@ internal static class LogReducer
         var cappedBySize = false;
         var cutForSize = false;
         var matchesShown = 0;
+        var searchedInPart = 0;
         var charBudget = (long) Math.Max(0, maxChars);
 
-        while (await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false) is { } raw)
+        while (await lines.ReadAsync(cancellationToken).ConfigureAwait(false) is { } next)
         {
             lineNumber++;
-            bytes += raw.Length + 1;
+            bytes += next.Length + 1;
 
-            var line = StripAnsi(raw);
+            var line = StripAnsi(next.Text);
+            var readInPart = next.Length > next.Text.Length;
+            var lineLength = readInPart ? next.Length : line.Length;
             var isMatch = line.Contains(pattern, StringComparison.OrdinalIgnoreCase);
 
             if (isMatch)
             {
                 matches++;
+            }
+            else if (readInPart)
+            {
+                searchedInPart++;
             }
 
             // Counting continues past the cap so the marker can say how many matches there really
@@ -378,6 +402,14 @@ internal static class LogReducer
                 if (Fits(builder, line, charBudget))
                 {
                     builder.Append(line).Append('\n');
+
+                    // Only a budget larger than SearchedLineLength lets a line read in part fit.
+                    if (readInPart)
+                    {
+                        builder.Append("... [line cut: the first ").Append(Characters(line.Length, lineLength))
+                            .Append(" shown]").Append('\n');
+                        cutForSize = true;
+                    }
                 }
                 else
                 {
@@ -385,7 +417,7 @@ internal static class LogReducer
                     var cut = CutAround(line, pattern, room);
 
                     builder.Append(cut).Append('\n')
-                        .Append("... [line cut: ").Append(Characters(cut.Length, line.Length))
+                        .Append("... [line cut: ").Append(Characters(cut.Length, lineLength))
                         .Append(" shown, around the match]").Append('\n');
                     cutForSize = true;
                 }
@@ -410,7 +442,9 @@ internal static class LogReducer
             }
             else if (before.Length > 0)
             {
-                before[beforeNext] = line;
+                // Cut to one character over the budget, which still does not fit, so the context
+                // behaves as the whole line would.
+                before[beforeNext] = line.Length > charBudget ? line[..((int) charBudget + 1)] : line;
                 beforeNext = beforeNext + 1 == before.Length ? 0 : beforeNext + 1;
                 buffered = Math.Min(buffered + 1, before.Length);
             }
@@ -432,13 +466,23 @@ internal static class LogReducer
         }
         else if (matches == 0)
         {
-            builder.Append("[no line of this step's log contains \"").Append(pattern).Append("\"]").Append('\n');
+            builder.Append("[no line of this step's log contains \"").Append(pattern).Append('"')
+                .Append(searchedInPart > 0 ? " in the part searched]" : "]").Append('\n');
+        }
+
+        if (searchedInPart > 0)
+        {
+            builder.Append("... [").Append(Count(searchedInPart, "line", "lines"))
+                .Append(" longer than ").Append(Characters(SearchedLineLength))
+                .Append(searchedInPart == 1 ? " was" : " were")
+                .Append(" searched in the first ").Append(Characters(SearchedLineLength)).Append(" only]")
+                .Append('\n');
         }
 
         return new LogExcerpt
         {
             Text = builder.ToString(),
-            Truncated = capped || cutForSize,
+            Truncated = capped || cutForSize || searchedInPart > 0,
             LinesShown = emitted,
             BytesShown = bytes,
             TotalBytes = totalBytes ?? bytes,
@@ -457,6 +501,89 @@ internal static class LogReducer
                 _ => null,
             },
         };
+    }
+
+    /// <summary>
+    /// Reads a log a line at a time, ending a line at LF, CR or CRLF as
+    /// <see cref="StreamReader.ReadLineAsync(CancellationToken)"/> does, but keeping at most
+    /// <paramref name="limit"/> characters of each: a line longer than that costs no more memory than
+    /// one that fits.
+    /// </summary>
+    private sealed class LineReader(TextReader reader, int limit)
+    {
+        private readonly char[] _buffer = new char[ReadChunk];
+        private readonly StringBuilder _line = new();
+        private int _position;
+        private int _filled;
+        private bool _skipLineFeed;
+
+        /// <returns>
+        /// The kept start of the next line and the length of all of it, or <see langword="null"/>
+        /// at the end of the log.
+        /// </returns>
+        internal async ValueTask<(string Text, long Length)?> ReadAsync(CancellationToken cancellationToken)
+        {
+            _line.Clear();
+            var length = 0L;
+            var started = false;
+
+            while (true)
+            {
+                if (_position == _filled)
+                {
+                    _filled = await reader.ReadAsync(_buffer.AsMemory(), cancellationToken).ConfigureAwait(false);
+                    _position = 0;
+
+                    if (_filled == 0)
+                    {
+                        return started ? Finish(length) : null;
+                    }
+                }
+
+                // The LF of a CRLF that arrived in the next read.
+                if (_skipLineFeed)
+                {
+                    _skipLineFeed = false;
+
+                    if (_buffer[_position] == '\n')
+                    {
+                        _position++;
+                        continue;
+                    }
+                }
+
+                started = true;
+
+                var rest = _buffer.AsSpan(_position, _filled - _position);
+                var end = rest.IndexOfAny('\r', '\n');
+                var segment = end < 0 ? rest : rest[..end];
+
+                _ = _line.Append(segment[..Math.Min(segment.Length, Math.Max(0, limit - _line.Length))]);
+                length += segment.Length;
+
+                if (end < 0)
+                {
+                    _position = _filled;
+                    continue;
+                }
+
+                _skipLineFeed = rest[end] == '\r';
+                _position += end + 1;
+
+                return Finish(length);
+            }
+        }
+
+        private (string Text, long Length) Finish(long length)
+        {
+            // A line cut at the limit is not left ending in half a character.
+            if (length > _line.Length && _line.Length > 0 && char.IsHighSurrogate(_line[^1]))
+            {
+                _line.Length--;
+            }
+
+            return (_line.ToString(), length);
+        }
     }
 
     /// <summary>Removes ANSI escape sequences.</summary>
@@ -657,7 +784,7 @@ internal static class LogReducer
         string.Create(CultureInfo.InvariantCulture, $"{shown:N0} characters");
 
     /// <summary>"40,000 of 250,000 characters", for a line-cut marker.</summary>
-    private static string Characters(int shown, int total) =>
+    private static string Characters(int shown, long total) =>
         string.Create(CultureInfo.InvariantCulture, $"{shown:N0} of {total:N0} characters");
 
     /// <summary>Splits on LF, tolerating CRLF, and drops the empty tail a trailing newline leaves.</summary>
