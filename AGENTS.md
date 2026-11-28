@@ -718,7 +718,9 @@ repository makes is a tagged release), and once past the gate it asserts, in ord
 GitHub Actions, that `NUGET_USER` is set, and that `GITHUB_REF_NAME` equals
 `v{version from CHANGELOG.md}` — the same guard `CreateGitHubRelease` applies, for the same reason.
 It then mints the key immediately before pushing, because the key lives 15–60 minutes and one OIDC
-token mints exactly one key.
+token mints exactly one key. When the key is more than ten minutes old by the time the pointer is
+pushed, which only a wait for an unconfirmed runtime package (below) makes it, a second key is
+minted for the pointer.
 
 `Publish` depends on `CollectRuntimePackages`, which finds the `release.yml` run a push of the same
 commit started (`head_sha`, `event=push`; it may take a moment to appear), waits up to an hour for
