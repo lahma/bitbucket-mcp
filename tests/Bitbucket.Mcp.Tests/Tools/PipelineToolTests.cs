@@ -358,6 +358,36 @@ public sealed class PipelineToolTests
         Assert.That(result.Hint!, Does.Contain("pattern"));
     }
 
+    /// <summary>
+    /// The run and its steps are the answer; a test report that cannot be read leaves it whole,
+    /// and says why there are no counts (D32).
+    /// </summary>
+    [Test]
+    public async Task AnUnreadableTestReportLeavesTheRunAndSaysWhy()
+    {
+        using var handler = new StubHttpMessageHandler();
+        handler.EnqueueJson(PipelineFixtures.Pipeline);
+        handler.EnqueueJson(PipelineFixtures.StepPage);
+        handler.Enqueue(HttpStatusCode.InternalServerError, """{"type":"error","error":{"message":"Something went wrong."}}""");
+
+        using var client = ToolTestHost.CreateClient(handler);
+
+        var result = await PipelineReadTools.GetPipelineAsync(
+            client, ToolTestHost.CreateOptions(), Repository, "8173", Workspace, includeTestReport: true,
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        Assert.That(handler.Requests.Count, Is.EqualTo(3));
+        Assert.That(result.TestReport, Is.Null);
+        Assert.That(result.FailedStepUuid, Is.EqualTo("{951411fa-aa47-472c-80ce-4f4f4899d1b3}"));
+        Assert.That(result.Steps.Count, Is.EqualTo(2));
+        Assert.That(
+            result.Hint!,
+            Does.Contain("The test report of step 'Test and Build' could not be read (Bitbucket answered 500)"));
+
+        // What the run says on its own is still there.
+        Assert.That(result.Hint!, Does.Contain("The step timed out."));
+    }
+
     [TestCase("8173", "/pipelines/8173")]
     [TestCase("#8173", "/pipelines/8173")]
     [TestCase("{c1db2bb8-6168-4675-b85a-e95f450523f9}", "/pipelines/%7Bc1db2bb8-6168-4675-b85a-e95f450523f9%7D")]
@@ -668,6 +698,60 @@ public sealed class PipelineToolTests
         Assert.That(annotation.ReportTitle, Is.EqualTo("Static analysis"));
     }
 
+    /// <summary>
+    /// Reports come from third parties. One whose annotations cannot be read is listed unexpanded
+    /// and named in the hint, and the others are answered as before (D32).
+    /// </summary>
+    [Test]
+    public async Task OneReportsUnreadableAnnotationsDoNotTakeTheOtherReportsWithThem()
+    {
+        using var handler = new StubHttpMessageHandler();
+        handler.EnqueueJson(PipelineFixtures.TwoFailedReportsPage);
+        handler.Enqueue(HttpStatusCode.InternalServerError, """{"type":"error","error":{"message":"Something went wrong."}}""");
+        handler.EnqueueJson(PipelineFixtures.AnnotationPage);
+
+        using var client = ToolTestHost.CreateClient(handler);
+
+        var result = await PipelineReadTools.ListCodeInsightsAsync(
+            client,
+            ToolTestHost.CreateOptions(),
+            Repository,
+            PipelineFixtures.Commit,
+            Workspace,
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        Assert.That(handler.Requests.Count, Is.EqualTo(3));
+        Assert.That(result.Reports.Select(report => report.Title), Is.EqualTo(BothFailedReportTitles));
+        Assert.That(result.Reports[0].AnnotationsShown, Is.Null);
+        Assert.That(result.Reports[1].AnnotationsShown, Is.EqualTo(1));
+        Assert.That(Expect.Single(result.Annotations).ReportTitle, Is.EqualTo("Static analysis"));
+        Assert.That(
+            result.Hint!,
+            Does.Contain("'Security scan' (reportId=\"{report-0000-0000-0000-000000000003}\", Bitbucket answered 500) could not be read"));
+    }
+
+    /// <summary>The titles of <see cref="PipelineFixtures.TwoFailedReportsPage"/>, in its order.</summary>
+    private static readonly string[] BothFailedReportTitles = ["Security scan", "Static analysis"];
+
+    /// <summary>A refusal of the credential is not an unreadable extra: the call fails as it always did.</summary>
+    [Test]
+    public async Task AForbiddenAnnotationReadStillFailsTheCall()
+    {
+        using var handler = new StubHttpMessageHandler();
+        handler.EnqueueJson(PipelineFixtures.ReportPage);
+        handler.Enqueue(HttpStatusCode.Forbidden, """{"type":"error","error":{"message":"Access denied."}}""");
+
+        using var client = ToolTestHost.CreateClient(handler);
+
+        _ = await Expect.ThrowsAsync<McpException>(() => PipelineReadTools.ListCodeInsightsAsync(
+            client,
+            ToolTestHost.CreateOptions(),
+            Repository,
+            PipelineFixtures.Commit,
+            Workspace,
+            cancellationToken: TestContext.CurrentContext.CancellationToken));
+    }
+
     [Test]
     public async Task ACodeInsightsCursorWithoutAReportIdIsRefused()
     {
@@ -778,6 +862,79 @@ public sealed class PipelineToolTests
         Assert.That(progress.Values.Select(value => value.Progress), Is.EqualTo(Enumerable.Range(1, schedule.Length).Select(n => (float) n)));
         Assert.That(progress.Values.Select(value => value.Total), Is.All.EqualTo((float) schedule.Length));
         Assert.That(progress.Values[0].Message, Is.EqualTo("Pipeline 8173 is RUNNING."));
+    }
+
+    /// <summary>
+    /// The run goes on whether or not one look at it could be read: a failed look counts, and the
+    /// next one finds the run finished (D32).
+    /// </summary>
+    [Test]
+    public async Task OneLookThatCannotBeReadDoesNotEndTheWait()
+    {
+        using var handler = LooksAnswering(
+            _ => StubHttpMessageHandler.CreateResponse(HttpStatusCode.OK, PipelineFixtures.RunningPipeline),
+            _ => StubHttpMessageHandler.CreateResponse(HttpStatusCode.InternalServerError, """{"type":"error","error":{"message":"Something went wrong."}}"""),
+            _ => StubHttpMessageHandler.CreateResponse(HttpStatusCode.OK, PipelineFixtures.Pipeline));
+
+        var clock = new ManualTimeProvider();
+        using var client = ToolTestHost.CreateClient(handler, timeProvider: clock);
+
+        var result = await PipelineReadTools.WaitForPipelineAsync(
+            client,
+            ToolTestHost.CreateOptions(),
+            Repository,
+            Workspace,
+            pipeline: "8173",
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        Assert.That(result.State, Is.EqualTo("FAILED"));
+        Assert.That(result.Completed, Is.True);
+        Assert.That(clock.Delays.Count, Is.EqualTo(2));
+    }
+
+    /// <summary>A wait that never read the run has nothing to answer with, and fails as before.</summary>
+    [Test]
+    public async Task AWaitThatNeverReadsTheRunStillFails()
+    {
+        using var handler = LooksAnswering(
+            _ => StubHttpMessageHandler.CreateResponse(HttpStatusCode.InternalServerError, """{"type":"error","error":{"message":"Something went wrong."}}"""));
+
+        var clock = new ManualTimeProvider();
+        using var client = ToolTestHost.CreateClient(handler, timeProvider: clock);
+
+        _ = await Expect.ThrowsAsync<McpException>(() => PipelineReadTools.WaitForPipelineAsync(
+            client,
+            ToolTestHost.CreateOptions(),
+            Repository,
+            Workspace,
+            pipeline: "8173",
+            cancellationToken: TestContext.CurrentContext.CancellationToken));
+
+        // Every scheduled look was made before giving up.
+        Assert.That(clock.Delays, Is.EqualTo(PollSchedule.Backoff(TaskExecution.SynchronousBudget)));
+    }
+
+    /// <summary>
+    /// A stub whose looks at the run answer in turn, the last answer repeating, and whose step list
+    /// is always <see cref="PipelineFixtures.StepPage"/>.
+    /// </summary>
+    private static StubHttpMessageHandler LooksAnswering(params Func<HttpRequestMessage, HttpResponseMessage>[] looks)
+    {
+        var handler = new StubHttpMessageHandler();
+        var made = 0;
+
+        handler.Fallback = request =>
+        {
+            if (request.RequestUri!.AbsolutePath.EndsWith("/steps", StringComparison.Ordinal))
+            {
+                return StubHttpMessageHandler.CreateResponse(HttpStatusCode.OK, PipelineFixtures.StepPage);
+            }
+
+            var look = Interlocked.Increment(ref made) - 1;
+            return looks[Math.Min(look, looks.Length - 1)](request);
+        };
+
+        return handler;
     }
 
     /// <summary>
@@ -1121,6 +1278,29 @@ internal static class PipelineFixtures
               "reporter": "coverage-tool",
               "report_type": "COVERAGE",
               "result": "PASSED"
+            }
+          ]
+        }
+        """;
+
+    /// <summary>Two failed reports, so that each costs a request of its own.</summary>
+    internal const string TwoFailedReportsPage = """
+        {
+          "size": 2,
+          "values": [
+            {
+              "uuid": "{report-0000-0000-0000-000000000003}",
+              "title": "Security scan",
+              "reporter": "scanner",
+              "report_type": "SECURITY",
+              "result": "FAILED"
+            },
+            {
+              "uuid": "{report-0000-0000-0000-000000000001}",
+              "title": "Static analysis",
+              "reporter": "analyzer",
+              "report_type": "BUG",
+              "result": "FAILED"
             }
           ]
         }

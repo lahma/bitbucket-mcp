@@ -160,6 +160,27 @@ internal static partial class ResultMapper
         };
     }
 
+    /// <summary>
+    /// Says, on a run whose failed step's test report could not be read, that there are no counts
+    /// this time, and why.
+    /// </summary>
+    /// <param name="detail">The run, as <see cref="Pipeline"/> mapped it; it names the failed step.</param>
+    /// <param name="reason">Why the report could not be read, from <see cref="FollowUpFailure.Describe"/>.</param>
+    internal static PipelineDetail WithUnreadableTestReport(PipelineDetail detail, string reason)
+    {
+        ArgumentNullException.ThrowIfNull(detail);
+
+        var stepName = detail.Steps.FirstOrDefault(step => step.Uuid == detail.FailedStepUuid)?.Name;
+
+        return detail with
+        {
+            Hint = Append(
+                detail.Hint,
+                $"The test report of step '{stepName}' could not be read ({reason}), so there are no test counts "
+                + "this time; its log has the answer, or call getPipeline again."),
+        };
+    }
+
     /// <summary>Joins two hint sentences, either of which may be missing.</summary>
     private static string Append(string? hint, string sentence) =>
         hint is { Length: > 0 } ? hint + " " + sentence : sentence;

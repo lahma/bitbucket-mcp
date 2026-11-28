@@ -1209,6 +1209,68 @@ public class BitbucketApiClientTests
         Assert.That(exception.Message, Does.Contain("left the merge queue"));
     }
 
+    /// <summary>
+    /// A look at the task that cannot be read says nothing about the merge Bitbucket accepted, so
+    /// it is skipped, and the next look finds it merged (D32).
+    /// </summary>
+    [Test]
+    public async Task ALookAtTheMergeTaskThatCannotBeReadIsSkipped()
+    {
+        var time = new ManualTimeProvider();
+        var merged = HttpFixtures.Read("http-pullrequest-merged.json");
+
+        using var stub = new StubHttpMessageHandler();
+        stub.Enqueue(_ => MergeAccepted(MergeTaskUrl));
+        stub.Enqueue(HttpStatusCode.InternalServerError, """{"type":"error","error":{"message":"Something went wrong."}}""");
+        stub.EnqueueJson($$"""{"task_status":"SUCCESS","merge_result":{{merged}}}""");
+
+        using var client = CreateClient(stub, timeProvider: time);
+
+        var waits = new List<MergeWait>();
+        var outcome = await client.MergeAsync(
+            Workspace,
+            Repository,
+            412,
+            new MergeRequest(),
+            waits.Add,
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        Assert.That(Expect.NotNull(outcome.PullRequest).State, Is.EqualTo("MERGED"));
+        Assert.That(stub.Requests.Count, Is.EqualTo(3));
+        Assert.That(waits, Is.EqualTo(new[] { new MergeWait(1, BitbucketApiClient.MergeTaskPollDelays.Length, InMergeQueue: false) }));
+    }
+
+    /// <summary>
+    /// When no look at the task can be read, the merge comes back as its task, as it does when the
+    /// schedule runs out, never as a failure that would invite a second merge.
+    /// </summary>
+    [Test]
+    public async Task AMergeWhoseTaskCannotBeReadAtAllComesBackAsItsTask()
+    {
+        var time = new ManualTimeProvider();
+
+        using var stub = new StubHttpMessageHandler();
+        stub.Enqueue(_ => MergeAccepted(MergeTaskUrl));
+
+        foreach (var _ in BitbucketApiClient.MergeTaskPollDelays)
+        {
+            stub.Enqueue(HttpStatusCode.InternalServerError, """{"type":"error","error":{"message":"Something went wrong."}}""");
+        }
+
+        using var client = CreateClient(stub, timeProvider: time);
+
+        var outcome = await client.MergeAsync(
+            Workspace,
+            Repository,
+            412,
+            new MergeRequest(),
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        Assert.That(outcome.PullRequest, Is.Null);
+        Assert.That(outcome.TaskId, Is.EqualTo(MergeTaskId));
+        Assert.That(stub.Requests.Count, Is.EqualTo(1 + BitbucketApiClient.MergeTaskPollDelays.Length));
+    }
+
     /// <summary>A success that does not carry the pull request reads it, so the shape matches a 200.</summary>
     [Test]
     public async Task ASuccessWithoutTheMergedPullRequestReadsItBack()

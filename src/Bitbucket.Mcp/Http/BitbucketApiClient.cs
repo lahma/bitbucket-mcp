@@ -781,24 +781,51 @@ internal sealed class BitbucketApiClient : IDisposable
         ArgumentNullException.ThrowIfNull(pollDelays);
 
         var id = pipeline;
+        PipelineDto? lastRun = null;
 
         for (var attempt = 0; ; attempt++)
         {
             PipelineDto? run;
 
-            if (id is not null)
+            try
             {
-                run = await GetPipelineAsync(workspace, repositorySlug, id, cancellationToken).ConfigureAwait(false);
-            }
-            else
-            {
-                var newest = await ListPipelinesAsync(
-                        workspace, repositorySlug, commit: commit, pageSize: 1, cancellationToken: cancellationToken)
-                    .ConfigureAwait(false);
+                if (id is not null)
+                {
+                    run = await GetPipelineAsync(workspace, repositorySlug, id, cancellationToken).ConfigureAwait(false);
+                }
+                else
+                {
+                    var newest = await ListPipelinesAsync(
+                            workspace, repositorySlug, commit: commit, pageSize: 1, cancellationToken: cancellationToken)
+                        .ConfigureAwait(false);
 
-                run = newest.Items.Count > 0 ? newest.Items[0] : null;
-                id = run?.Uuid ?? run?.BuildNumber?.ToString(CultureInfo.InvariantCulture);
+                    run = newest.Items.Count > 0 ? newest.Items[0] : null;
+                    id = run?.Uuid ?? run?.BuildNumber?.ToString(CultureInfo.InvariantCulture);
+                }
             }
+            catch (Exception ex) when (FollowUpFailure.IsTransient(ex, cancellationToken)
+                && (attempt < pollDelays.Count || lastRun is not null))
+            {
+                // The run goes on whether or not one look at it could be read, so a wait that may have
+                // lasted many minutes does not end on it (D32): the look counts, and the next one is
+                // made as scheduled. Only a wait that never read the run at all ends in the error.
+                _logger.LogWarning(
+                    "Could not read pipeline {Pipeline} while waiting for it ({Reason}); still waiting",
+                    id ?? commit,
+                    FollowUpFailure.Describe(ex));
+
+                if (attempt == pollDelays.Count)
+                {
+                    return new PipelineWaitOutcome { Pipeline = lastRun, PipelineId = id };
+                }
+
+                onWaiting?.Invoke(new PipelineWait(attempt + 1, pollDelays.Count, lastRun));
+
+                await Task.Delay(pollDelays[attempt], _timeProvider, cancellationToken).ConfigureAwait(false);
+                continue;
+            }
+
+            lastRun = run ?? lastRun;
 
             if (run is not null && isSettled(run))
             {
@@ -1220,8 +1247,26 @@ internal sealed class BitbucketApiClient : IDisposable
         {
             await Task.Delay(pollDelays[attempt], _timeProvider, cancellationToken).ConfigureAwait(false);
 
-            var status = await GetMergeTaskStatusAsync(workspace, repositorySlug, pullRequestId, taskId, cancellationToken)
-                .ConfigureAwait(false);
+            MergeTaskStatusDto status;
+
+            try
+            {
+                status = await GetMergeTaskStatusAsync(workspace, repositorySlug, pullRequestId, taskId, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception ex) when (FollowUpFailure.IsTransient(ex, cancellationToken))
+            {
+                // Bitbucket accepted the merge, so a look that could not be read changes nothing about
+                // it: the next look may, and at worst the task comes back as it does when the schedule
+                // runs out. An error here would read as a failed merge and invite a second one (D32).
+                _logger.LogWarning(
+                    "Could not read the merge task of pull request {PullRequest} ({Reason}); still following it",
+                    pullRequestId,
+                    FollowUpFailure.Describe(ex));
+
+                onWaiting?.Invoke(new MergeWait(attempt + 1, pollDelays.Count, inMergeQueue));
+                continue;
+            }
 
             if (status.MergeResult is not null)
             {
