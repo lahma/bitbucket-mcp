@@ -170,6 +170,14 @@ internal sealed record BitbucketMcpOptions
     /// </summary>
     internal int AuthTimeoutSeconds { get; init; } = DefaultAuthTimeoutSeconds;
 
+    /// <summary>
+    /// <c>BITBUCKET_MCP_SKILLS</c> — whether the shipped skill is served over MCP, through the Skills
+    /// extension (D26). On unless turned off. The Claude Code plugin turns it off with a fixed value,
+    /// because the plugin installs the same skill as a plugin skill and a client would otherwise list
+    /// it twice.
+    /// </summary>
+    internal bool ServeSkills { get; init; } = true;
+
     /// <summary><c>BITBUCKET_MCP_LOG_LEVEL</c> — minimum level for the stderr logger.</summary>
     internal LogLevel LogLevel { get; init; } = DefaultLogLevel;
 
@@ -214,8 +222,9 @@ internal sealed record BitbucketMcpOptions
     {
         ArgumentNullException.ThrowIfNull(read);
 
-        // The six the plugin manifest maps are read through the plugin-option layer; everything
-        // below is not declared as an option, so it can only come from the environment.
+        // What the plugin manifest maps is read through the plugin-option layer: the six it prompts
+        // for, and BITBUCKET_MCP_SKILLS, which it fixes (D26). Everything else is not declared by
+        // the plugin, so it can only come from the environment.
         var accessToken = ReadConfigured(read, "BITBUCKET_ACCESS_TOKEN");
         var email = ReadConfigured(read, "BITBUCKET_EMAIL");
         var apiToken = ReadConfigured(read, "BITBUCKET_API_TOKEN");
@@ -236,7 +245,8 @@ internal sealed record BitbucketMcpOptions
             OAuthCallbackHost = ReadString(read, "BITBUCKET_OAUTH_CALLBACK_HOST") ?? DefaultOAuthCallbackHost,
             DefaultWorkspace = ReadConfigured(read, "BITBUCKET_DEFAULT_WORKSPACE").Value,
             TokenFilePath = ReadString(read, "BITBUCKET_MCP_TOKEN_FILE"),
-            NoBrowser = ReadBoolean(read, "BITBUCKET_MCP_NO_BROWSER", defaultValue: false),
+            NoBrowser = ParseBoolean(ReadString(read, "BITBUCKET_MCP_NO_BROWSER"), defaultValue: false),
+            ServeSkills = ParseBoolean(ReadConfigured(read, "BITBUCKET_MCP_SKILLS").Value, defaultValue: true),
             AuthTimeoutSeconds = ReadInt32(read, "BITBUCKET_MCP_AUTH_TIMEOUT_SECONDS", DefaultAuthTimeoutSeconds, 1, 3600),
             LogLevel = ReadLogLevel(read, "BITBUCKET_MCP_LOG_LEVEL", DefaultLogLevel),
             MaxLinesPerFile = ReadInt32(read, "BITBUCKET_MCP_MAX_LINES_PER_FILE", DefaultMaxLinesPerFile, 1, 100_000),
@@ -294,17 +304,13 @@ internal sealed record BitbucketMcpOptions
     /// Parses a boolean flag. <c>1/true/yes/on</c> and <c>0/false/no/off</c> are accepted (either
     /// case); anything else falls back to <paramref name="defaultValue"/>.
     /// </summary>
-    private static bool ReadBoolean(Func<string, string?> read, string name, bool defaultValue)
-    {
-        var raw = ReadString(read, name);
-
-        return raw?.ToUpperInvariant() switch
+    private static bool ParseBoolean(string? raw, bool defaultValue) =>
+        raw?.ToUpperInvariant() switch
         {
             "1" or "TRUE" or "YES" or "ON" => true,
             "0" or "FALSE" or "NO" or "OFF" => false,
             _ => defaultValue,
         };
-    }
 
     /// <summary>Parses a <see cref="Microsoft.Extensions.Logging.LogLevel"/> name, falling back to the default.</summary>
     private static LogLevel ReadLogLevel(Func<string, string?> read, string name, LogLevel defaultValue)

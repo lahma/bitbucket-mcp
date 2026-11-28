@@ -25,7 +25,8 @@ namespace Bitbucket.Mcp.Tests;
 /// the server has to be exactly the one <c>.mcp/server.json</c> documents, each entry wired to a
 /// <c>userConfig</c> option that exists, with secrecy agreeing between the two. A typo in a
 /// <c>${user_config.…}</c> placeholder does not fail anywhere — it passes the placeholder itself
-/// through as the credential.
+/// through as the credential. The one other kind of entry is a fixed setting, and the only ones
+/// allowed are those <see cref="FixedSettings"/> names.
 /// </para>
 /// <para>
 /// Read with <see cref="JsonDocument"/> rather than deserialized, for the reason
@@ -43,6 +44,24 @@ public class PluginManifestTests
 
     /// <summary>The NuGet package `dnx` is told to run — the same id `.mcp/server.json` identifies.</summary>
     private const string PackageId = "bitbucket-mcp";
+
+    private const string Prefix = BitbucketMcpOptions.PluginOptionPrefix;
+
+    /// <summary>
+    /// The settings the manifest fixes instead of prompting for, by plain variable name, with their
+    /// values — the one exception to "every entry is a <c>${user_config.…}</c> placeholder" (D22).
+    /// </summary>
+    /// <remarks>
+    /// Named here so that the exception cannot grow unnoticed, and so that it can never hold a
+    /// credential: a fixed value is a value every install shares. Each still takes the prefix, so
+    /// every key in the block does, and it is read first, so it wins over the user's environment.
+    /// </remarks>
+    private static readonly Dictionary<string, string> FixedSettings = new(StringComparer.Ordinal)
+    {
+        // D26: the plugin installs the skill as a plugin skill, so the server must not also serve it
+        // over MCP, or a client lists it twice.
+        ["BITBUCKET_MCP_SKILLS"] = "off",
+    };
 
     /// <summary>
     /// The plugin's source is the repository root, which is what lets the manifest point at the one
@@ -159,9 +178,9 @@ public class PluginManifestTests
 
         var options = plugin.RootElement.GetProperty("userConfig");
 
-        var passed = SingleServer(plugin).GetProperty("env")
-            .EnumerateObject()
-            .ToDictionary(entry => entry.Name, entry => entry.Value.GetString()!, StringComparer.Ordinal);
+        var passed = PassedEnvironment(plugin)
+            .Where(entry => !(entry.Key.StartsWith(Prefix, StringComparison.Ordinal) && FixedSettings.ContainsKey(entry.Key[Prefix.Length..])))
+            .ToDictionary(StringComparer.Ordinal);
 
         // The manifest writes to the plugin-option names, never to the plain ones. That is the fix
         // for issue #4 and the entire reason the indirection exists: an option the user never filled
@@ -199,6 +218,56 @@ public class PluginManifestTests
                 + "sensitive is written to settings.json in the clear.");
         }
     }
+
+    /// <summary>
+    /// The block's one other kind of entry, and why it differs: a fixed value is never blank, so it
+    /// cannot shadow anything the way an unfilled prompt does (D22). It carries the prefix anyway, so
+    /// that every key in the block does, and it is read through the same plugin-option layer.
+    /// </summary>
+    [Test]
+    public void ThePluginFixesExactlyTheSettingsItNames()
+    {
+        var root = RepositoryRoot.FullPath;
+
+        using var plugin = Read(root, PluginPath);
+        using var server = Read(root, ServerManifestPath);
+
+        var passed = PassedEnvironment(plugin);
+
+        foreach (var name in passed.Keys)
+        {
+            Assert.That(name, Does.StartWith(Prefix), "Every key the plugin passes carries the plugin-option prefix (D22).");
+        }
+
+        var literals = passed
+            .Where(entry => !entry.Value.StartsWith("${user_config.", StringComparison.Ordinal))
+            .ToDictionary(entry => entry.Key[Prefix.Length..], entry => entry.Value, StringComparer.Ordinal);
+
+        Assert.That(literals, Is.EquivalentTo(FixedSettings), $"{PluginPath} passes a fixed value the test does not name. A literal is shared by "
+            + "every install: state the exception in FixedSettings, or prompt for it.");
+
+        var credentials = server.RootElement.GetProperty("packages")
+            .EnumerateArray()
+            .Single(package => package.GetProperty("registryType").GetString() == "nuget")
+            .GetProperty("environmentVariables")
+            .EnumerateArray()
+            .Select(variable => variable.GetProperty("name").GetString()!);
+
+        Assert.That(FixedSettings.Keys.Intersect(credentials, StringComparer.Ordinal), Is.Empty, "A credential must never be a fixed value.");
+
+        // D26, end to end: the block as the plugin hands it over turns serving off, even against an
+        // environment that turns it on.
+        var options = BitbucketMcpOptions.FromEnvironment(name =>
+            passed.TryGetValue(name, out var value) ? value : name == "BITBUCKET_MCP_SKILLS" ? "on" : null);
+
+        Assert.That(options.ServeSkills, Is.False);
+    }
+
+    /// <summary>The one server's environment block, by variable name.</summary>
+    private static Dictionary<string, string> PassedEnvironment(JsonDocument plugin) =>
+        SingleServer(plugin).GetProperty("env")
+            .EnumerateObject()
+            .ToDictionary(entry => entry.Name, entry => entry.Value.GetString()!, StringComparer.Ordinal);
 
     private static JsonDocument Read(string root, string relativePath)
         => JsonDocument.Parse(File.ReadAllText(Path.Combine(root, relativePath)));

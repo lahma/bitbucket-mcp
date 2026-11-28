@@ -31,8 +31,9 @@ using static Fallout.Common.Tools.DotNet.DotNetTasks;
 /// <c>Test</c>, because Fallout's <c>ITest</c> speaks only VSTest and the suite runs on
 /// Microsoft.Testing.Platform (D11); and the two that are specific to shipping a Native AOT MCP
 /// server, <c>PublishAot</c> (publish + archive per RID, held to the glibc floor on Linux) and
-/// <c>SmokeTest</c> (a real stdio JSON-RPC handshake against the published binary). The NuGet
-/// targets, which handshake the binaries inside the packages the same way, are in Build.Publish.cs.
+/// <c>SmokeTest</c> (real stdio JSON-RPC exchanges against the published binary, on both protocol
+/// revisions). The NuGet targets, which drive the binaries inside the packages the same way, are in
+/// Build.Publish.cs.
 /// </remarks>
 [ShutdownDotNetAfterServerBuild]
 partial class Build : FalloutBuild,
@@ -97,7 +98,7 @@ partial class Build : FalloutBuild,
     /// </remarks>
     static readonly System.Version MaxGlibc = new(2, 34);
 
-    /// <summary>How long SmokeTest waits for both JSON-RPC responses before giving up.</summary>
+    /// <summary>How long SmokeTest waits for one exchange's JSON-RPC responses before giving up.</summary>
     static readonly TimeSpan SmokeTestTimeout = TimeSpan.FromSeconds(30);
 
     [Parameter("Runtime identifier to publish for - defaults to the host RID")]
@@ -317,38 +318,104 @@ partial class Build : FalloutBuild,
     private static partial Regex GlibcSymbolVersion();
 
     Target SmokeTest => _ => _
-        .Description("Runs a real stdio JSON-RPC handshake against the published AOT binary")
+        .Description("Runs real stdio JSON-RPC exchanges, on both protocol revisions, against the published AOT binary")
         .DependsOn(PublishAot)
         .Executes(() =>
         {
-            var (tools, toolsListBytes) = AssertServerAnswers(new ServerUnderTest(PublishedExecutable, string.Empty, PublishDirectory));
+            var answers = AssertServerAnswers(new ServerUnderTest(PublishedExecutable, string.Empty, PublishDirectory));
 
             ReportSummary(_ => _
                 .AddPair("Server", ProductName)
-                .AddPair("Tools", tools.ToString())
-                .AddPair("tools/list bytes", toolsListBytes.ToString()));
+                .AddPair("Tools", answers.Tools.ToString())
+                .AddPair("tools/list bytes", answers.ToolsListBytes.ToString())
+                .AddPair($"tools/list bytes ({PerRequestRevision})", answers.PerRequestToolsListBytes.ToString()));
         });
 
     /// <summary>How to start one server under test: a native binary, or <c>dotnet</c> with a framework-dependent dll.</summary>
     sealed record ServerUnderTest(string FileName, string Arguments, string WorkingDirectory);
 
-    /// <summary>
-    /// Drives one handshake against <paramref name="server"/> and asserts what every program this
-    /// repository ships must answer - its own name, and exactly <see cref="ExpectedToolNames"/> - before
-    /// returning how many tools it listed and the size of that list.
-    /// </summary>
-    (int Tools, int ToolsListBytes) AssertServerAnswers(ServerUnderTest server)
-    {
-        var responses = RunHandshake(server);
+    /// <summary>What <see cref="AssertServerAnswers"/> measured, once everything it asserts has held.</summary>
+    /// <param name="Tools">How many tools <c>tools/list</c> returned.</param>
+    /// <param name="ToolsListBytes">The size of the <c>tools/list</c> result after the 2025-06-18 handshake.</param>
+    /// <param name="PerRequestToolsListBytes">The same on 2026-07-28, which adds its cache fields and <c>_meta</c>.</param>
+    sealed record ServerAnswers(int Tools, int ToolsListBytes, int PerRequestToolsListBytes);
 
-        var serverName = responses[InitializeId]
-            .GetProperty("result").GetProperty("serverInfo").GetProperty("name").GetString();
+    /// <summary>
+    /// Drives both exchanges against <paramref name="server"/> and asserts what every program this
+    /// repository ships must answer before returning what it measured.
+    /// </summary>
+    /// <remarks>
+    /// The 2025-06-18 exchange opens with <c>initialize</c>, as every client before 2026-07-28 does:
+    /// the server has to give its own name and exactly <see cref="ExpectedToolNames"/>. The
+    /// 2026-07-28 exchange has no handshake, and is the revision Claude Code loads MCP skills over
+    /// (D26): <c>server/discover</c> has to declare the Skills extension and the resources
+    /// capability, <c>tools/list</c> the same tools, <c>skills/list</c> the shipped skill, and a
+    /// <c>tools/call</c> with a mis-cased argument has to be refused by name (D24) - the one call that
+    /// needs no credentials, because it is answered before any tool runs.
+    /// </remarks>
+    ServerAnswers AssertServerAnswers(ServerUnderTest server)
+    {
+        var handshake = RunExchange(server, HandshakeRequests, [InitializeId, ToolsListId]);
+
+        var serverName = Result(handshake, InitializeId, "initialize")
+            .GetProperty("serverInfo").GetProperty("name").GetString();
         Assert.True(serverName == ProductName,
             $"initialize returned serverInfo.name '{serverName}', expected '{ProductName}'");
 
-        var toolsElement = responses[ToolsListId].GetProperty("result").GetProperty("tools");
+        var tools = AssertToolNames(Result(handshake, ToolsListId, "tools/list"), "tools/list");
+
+        var perRequest = RunExchange(server, PerRequestRequests, [DiscoverId, PerRequestToolsListId, SkillsListId, MisCasedCallId]);
+
+        var discover = Result(perRequest, DiscoverId, "server/discover");
+        var versions = discover.GetProperty("supportedVersions").EnumerateArray().Select(x => x.GetString()).ToArray();
+        Assert.True(versions.Contains(PerRequestRevision),
+            $"server/discover supports [{string.Join(", ", versions)}], expected {PerRequestRevision} among them");
+
+        var capabilities = discover.GetProperty("capabilities");
+        Assert.True(capabilities.TryGetProperty("resources", out _) &&
+                    capabilities.TryGetProperty("extensions", out var extensions) &&
+                    extensions.TryGetProperty(SkillsExtension, out _),
+            $"server/discover declared {capabilities.GetRawText()}, expected the resources capability and the " +
+            $"{SkillsExtension} extension (D26)");
+
+        var perRequestToolsList = $"tools/list ({PerRequestRevision})";
+        var perRequestTools = AssertToolNames(Result(perRequest, PerRequestToolsListId, perRequestToolsList), perRequestToolsList);
+
+        var skills = Result(perRequest, SkillsListId, "skills/list").GetProperty("skills").EnumerateArray()
+            .Select(x => (Uri: x.GetProperty("uri").GetString(), Name: x.GetProperty("frontmatter").GetProperty("name").GetString()))
+            .ToArray();
+        Assert.True(skills is [(SkillUri, SkillName)],
+            $"skills/list returned [{string.Join(", ", skills.Select(x => $"{x.Name} at {x.Uri}"))}], " +
+            $"expected only {SkillName} at {SkillUri}");
+
+        var refusal = Result(perRequest, MisCasedCallId, "tools/call");
+        var refusalText = string.Concat(refusal.GetProperty("content").EnumerateArray()
+            .Where(x => x.GetProperty("type").GetString() == "text")
+            .Select(x => x.GetProperty("text").GetString()));
+        Assert.True(refusal.TryGetProperty("isError", out var isError) && isError.ValueKind == JsonValueKind.True &&
+                    refusalText.Contains("'Workspace' (did you mean 'workspace'?)", StringComparison.Ordinal),
+            $"A tools/call naming 'Workspace' returned {refusal.GetRawText()}, expected a tool error naming 'workspace' (D24)");
+
+        Log.Information("{Server} answered {Revision}: {Count} tool(s), tools/list {Bytes} bytes; {PerRequestRevision}: " +
+                        "skill {Skill}, tools/list {PerRequestBytes} bytes, mis-cased call refused",
+            serverName, HandshakeRevision, tools.Count, tools.Bytes, PerRequestRevision, SkillName, perRequestTools.Bytes);
+
+        return new ServerAnswers(tools.Count, tools.Bytes, perRequestTools.Bytes);
+    }
+
+    /// <summary>
+    /// Asserts that a <c>tools/list</c> result names exactly <see cref="ExpectedToolNames"/>, and returns
+    /// how many it named and its size.
+    /// </summary>
+    /// <remarks>
+    /// Every session that attaches the server pays for this payload in context, so its size is reported
+    /// on every build: a tool or description that grows it shows up here first.
+    /// </remarks>
+    static (int Count, int Bytes) AssertToolNames(JsonElement result, string request)
+    {
+        var toolsElement = result.GetProperty("tools");
         Assert.True(toolsElement.ValueKind == JsonValueKind.Array,
-            $"tools/list returned a '{toolsElement.ValueKind}' for 'tools', expected an array");
+            $"{request} returned a '{toolsElement.ValueKind}' for 'tools', expected an array");
 
         var toolNames = toolsElement.EnumerateArray()
             .Select(x => x.GetProperty("name").GetString())
@@ -357,42 +424,76 @@ partial class Build : FalloutBuild,
         var expected = ExpectedToolNames.OrderBy(x => x, StringComparer.Ordinal).ToArray();
 
         Assert.True(toolNames.SequenceEqual(expected, StringComparer.Ordinal),
-            $"tools/list returned [{string.Join(", ", toolNames)}], expected [{string.Join(", ", expected)}]");
+            $"{request} returned [{string.Join(", ", toolNames)}], expected [{string.Join(", ", expected)}]");
 
-        // Every session that attaches the server pays for this payload in context, so its size is
-        // reported on every build: a tool or description that grows it shows up here first.
-        var toolsListBytes = Encoding.UTF8.GetByteCount(responses[ToolsListId].GetProperty("result").GetRawText());
-
-        Log.Information("Handshake OK: {Server} exposed {Count} tool(s), tools/list {Bytes} bytes",
-            serverName, toolNames.Length, toolsListBytes);
-
-        return (toolNames.Length, toolsListBytes);
+        return (toolNames.Length, Encoding.UTF8.GetByteCount(result.GetRawText()));
     }
+
+    /// <summary>The <c>result</c> of one response, or a failure that quotes the error it carried instead.</summary>
+    static JsonElement Result(IReadOnlyDictionary<int, JsonElement> responses, int id, string request)
+    {
+        var response = responses[id];
+        Assert.True(response.TryGetProperty("result", out var result),
+            $"{request} failed: {response.GetRawText()}");
+
+        return result;
+    }
+
+    const string HandshakeRevision = "2025-06-18";
+
+    /// <summary>The revision without an <c>initialize</c> handshake, and the one Claude Code loads MCP skills over.</summary>
+    const string PerRequestRevision = "2026-07-28";
+
+    const string SkillsExtension = "io.modelcontextprotocol/skills";
+    const string SkillName = "bitbucket-pull-requests";
+    const string SkillUri = $"skill://{SkillName}/SKILL.md";
 
     const int InitializeId = 1;
     const int ToolsListId = 2;
+    const int DiscoverId = 11;
+    const int PerRequestToolsListId = 12;
+    const int SkillsListId = 13;
+    const int MisCasedCallId = 14;
+
+    /// <summary>The 2025-06-18 exchange: initialize, initialized, tools/list.</summary>
+    /// <remarks>
+    /// The literal ids must stay in sync with the id constants; the JSON is written out verbatim
+    /// rather than interpolated so it reads exactly as it goes on the wire.
+    /// </remarks>
+    static readonly string[] HandshakeRequests =
+    [
+        """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"fallout-smoketest","version":"1.0.0"}}}""",
+        """{"jsonrpc":"2.0","method":"notifications/initialized"}""",
+        """{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}""",
+    ];
+
+    /// <summary>The 2026-07-28 exchange: server/discover, tools/list, skills/list and one refused tools/call.</summary>
+    /// <remarks>
+    /// Verbatim like <see cref="HandshakeRequests"/>. There is no handshake on this revision: each
+    /// request carries the revision, the client's capabilities and its name in <c>_meta</c>, and
+    /// without the capabilities the server answers -32602.
+    /// </remarks>
+    static readonly string[] PerRequestRequests =
+    [
+        """{"jsonrpc":"2.0","id":11,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/clientInfo":{"name":"fallout-smoketest","version":"1.0.0"}}}}""",
+        """{"jsonrpc":"2.0","id":12,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/clientInfo":{"name":"fallout-smoketest","version":"1.0.0"}}}}""",
+        """{"jsonrpc":"2.0","id":13,"method":"skills/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/clientInfo":{"name":"fallout-smoketest","version":"1.0.0"}}}}""",
+        """{"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/clientInfo":{"name":"fallout-smoketest","version":"1.0.0"}},"name":"getPullRequest","arguments":{"repository":"x","pullRequestId":1,"Workspace":"acme"}}}""",
+    ];
 
     /// <summary>
-    /// Spawns the server, drives one initialize / initialized / tools/list exchange and returns the
-    /// responses keyed by JSON-RPC id.
+    /// Spawns the server, writes <paramref name="requests"/> and returns the responses to
+    /// <paramref name="ids"/>, keyed by JSON-RPC id.
     /// </summary>
     /// <remarks>
-    /// stdin is deliberately held open until both responses have been read: the stdio transport
+    /// stdin is deliberately held open until every response has been read: the stdio transport
     /// tears down as soon as stdin hits EOF and drops whatever is still in flight, so closing
     /// stdin first loses responses. Responses are matched by id because the order is not
-    /// guaranteed.
+    /// guaranteed. The skill switch is taken out of the child's environment, so that the default -
+    /// what a user who sets nothing gets - is what is tested.
     /// </remarks>
-    IReadOnlyDictionary<int, JsonElement> RunHandshake(ServerUnderTest server)
+    IReadOnlyDictionary<int, JsonElement> RunExchange(ServerUnderTest server, IReadOnlyList<string> requests, IReadOnlyList<int> ids)
     {
-        // The literal ids must stay in sync with InitializeId / ToolsListId below; the JSON is
-        // written out verbatim rather than interpolated so it reads exactly as it goes on the wire.
-        var requests = new[]
-        {
-            """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"fallout-smoketest","version":"1.0.0"}}}""",
-            """{"jsonrpc":"2.0","method":"notifications/initialized"}""",
-            """{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}""",
-        };
-
         var startInfo = new ProcessStartInfo
                         {
                             FileName = server.FileName,
@@ -402,10 +503,13 @@ partial class Build : FalloutBuild,
                             RedirectStandardInput = true,
                             RedirectStandardOutput = true,
                             RedirectStandardError = true,
+                            // Without a BOM: with one, the first request comes back as a -32700 parse error.
                             StandardInputEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
                             StandardOutputEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
                             StandardErrorEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
                         };
+        startInfo.Environment.Remove("BITBUCKET_MCP_SKILLS");
+        startInfo.Environment.Remove("CLAUDE_PLUGIN_OPTION_BITBUCKET_MCP_SKILLS");
 
         var responses = new Dictionary<int, JsonElement>();
         var diagnostics = new List<string>();
@@ -471,7 +575,7 @@ partial class Build : FalloutBuild,
             {
                 lock (responses)
                 {
-                    if (responses.ContainsKey(InitializeId) && responses.ContainsKey(ToolsListId))
+                    if (ids.All(responses.ContainsKey))
                     {
                         break;
                     }
@@ -491,8 +595,8 @@ partial class Build : FalloutBuild,
                 }
 
                 Assert.True(stopwatch.Elapsed < SmokeTestTimeout,
-                    $"Timed out after {SmokeTestTimeout.TotalSeconds:0} s waiting for the initialize and " +
-                    $"tools/list responses.{FormatDiagnostics(diagnostics)}");
+                    $"Timed out after {SmokeTestTimeout.TotalSeconds:0} s waiting for the responses to ids " +
+                    $"{string.Join(", ", ids)}.{FormatDiagnostics(diagnostics)}");
 
                 Thread.Sleep(millisecondsTimeout: 25);
             }

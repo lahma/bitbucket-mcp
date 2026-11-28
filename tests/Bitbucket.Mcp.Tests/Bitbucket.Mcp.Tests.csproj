@@ -22,6 +22,8 @@
     <PackageReference Include="NUnit3TestAdapter" />
     <PackageReference Include="NUnit.Analyzers" />
     <PackageReference Include="GitHubActionsTestLogger" />
+    <!-- D26: the SDK's Skills client and verifier, which check what the server serves by hand. -->
+    <PackageReference Include="ModelContextProtocol.Extensions.Skills" />
   </ItemGroup>
 
   <ItemGroup>

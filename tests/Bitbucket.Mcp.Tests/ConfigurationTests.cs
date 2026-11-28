@@ -197,6 +197,34 @@ public sealed class ConfigurationTests
         Assert.That(BitbucketMcpOptions.DefaultMaxResultChars, Is.LessThan(50_000));
     }
 
+    /// <summary>D26: the shipped skill is served over MCP unless something turns it off.</summary>
+    [Test]
+    public void TheSkillIsServedByDefault()
+    {
+        Assert.That(Read().ServeSkills, Is.True);
+        Assert.That(Read(("BITBUCKET_MCP_SKILLS", "sometimes")).ServeSkills, Is.True, "An unreadable flag keeps its default, as every other flag does.");
+    }
+
+    [TestCase("off")]
+    [TestCase("0")]
+    [TestCase("false")]
+    [TestCase("NO")]
+    public void ServingTheSkillCanBeTurnedOff(string value)
+    {
+        Assert.That(Read(("BITBUCKET_MCP_SKILLS", value)).ServeSkills, Is.False);
+    }
+
+    /// <summary>
+    /// The plugin fixes <c>off</c> under the prefixed name, which is read first: the plugin installs
+    /// the skill itself, so its answer wins over whatever the environment says.
+    /// </summary>
+    [Test]
+    public void ThePluginsFixedSkillSettingWinsOverTheAmbientOne()
+    {
+        Assert.That(Read((Prefix + "BITBUCKET_MCP_SKILLS", "off"), ("BITBUCKET_MCP_SKILLS", "on")).ServeSkills, Is.False);
+        Assert.That(Read((Prefix + "BITBUCKET_MCP_SKILLS", ""), ("BITBUCKET_MCP_SKILLS", "off")).ServeSkills, Is.False, "A blank plugin value is absent here too.");
+    }
+
     private static BitbucketMcpOptions Read(params (string Name, string? Value)[] variables)
     {
         var map = variables.ToDictionary(x => x.Name, x => x.Value, StringComparer.Ordinal);
