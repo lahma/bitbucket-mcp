@@ -895,6 +895,26 @@ public sealed class PipelineToolTests
         Assert.That(handler.Requests, Is.Empty);
     }
 
+    /// <summary>A branch name is not a commit: the wait refuses it in the words listPipelines uses.</summary>
+    [Test]
+    public async Task WaitingForABranchNameAsACommitIsRefusedAsListPipelinesRefusesIt()
+    {
+        using var handler = new StubHttpMessageHandler();
+        using var client = ToolTestHost.CreateClient(handler);
+
+        var waiting = await Expect.ThrowsAsync<McpException>(() => PipelineReadTools.WaitForPipelineAsync(
+            client, ToolTestHost.CreateOptions(), Repository, Workspace, commit: "main",
+            cancellationToken: TestContext.CurrentContext.CancellationToken));
+
+        var listing = await Expect.ThrowsAsync<McpException>(() => PipelineReadTools.ListPipelinesAsync(
+            client, ToolTestHost.CreateOptions(), Repository, Workspace, commit: "main",
+            cancellationToken: TestContext.CurrentContext.CancellationToken));
+
+        Assert.That(waiting.Message, Is.EqualTo(listing.Message));
+        Assert.That(waiting.Message, Does.StartWith("commit 'main' is not a commit hash."));
+        Assert.That(handler.Requests, Is.Empty);
+    }
+
     [Test]
     public async Task WaitingRefusesAPipelineAndACommitTogether()
     {

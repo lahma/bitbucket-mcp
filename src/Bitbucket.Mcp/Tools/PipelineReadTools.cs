@@ -539,7 +539,7 @@ internal sealed class PipelineReadTools
 
         return hasPipeline
             ? (ToolDefaults.RequirePipelineId(pipeline!), null)
-            : (null, ToolDefaults.RequireCommit(commit!));
+            : (null, ToolDefaults.ResolveCommit(commit, nameof(commit)));
     }
 
     /// <summary>One look at a run that has not settled, as an MCP progress notification.</summary>

@@ -1,3 +1,50 @@
+# 1.5.0
+
+- The workflow skill now comes with the server. It is served over MCP through the Skills extension,
+  at `skill://bitbucket-pull-requests/SKILL.md`, so an install through `dnx` or `claude mcp add`
+  gets the playbook the plugin ships, on Claude Code 2.1.331+ and VS Code 1.147+, always matched to
+  that binary's tools. `BITBUCKET_MCP_SKILLS=off` turns serving off. The Claude Code plugin turns it
+  off, because it installs the skill itself. After installing or upgrading through `dnx`, run
+  `dnx bitbucket-mcp@1.5.0 --yes -- status` once. A warm first start lets Claude Code use protocol
+  2026-07-28, which MCP skills and tasks need.
+- `waitForPipeline` waits for a pipeline run to finish, and returns it as `getPipeline` does. The
+  run is named by build number or uuid, or is the newest run of a commit just pushed. A client with
+  MCP tasks (Claude Code 2.1.304+) gets a task it polls by itself, for up to an hour, without
+  spending model turns. Any other client gets an answer within 25 seconds and a hint to call again.
+  A run paused at a manual step ends the wait.
+- `mergePullRequest`, run as an MCP task, follows a queued merge until it lands, for up to 30
+  minutes. Without tasks it still waits 25 seconds and answers `QUEUED`.
+- `getPullRequestDiff` takes `sinceCommit` for a re-review. It lists, or with `paths` diffs, only
+  what changed from a commit already reviewed to the pull request's current source commit. That
+  needs no checkout, and it works after a force-push too, as long as Bitbucket still has the old
+  commit. The result's `range` names both ends, and `range.to` is the next round's `sinceCommit`.
+  A commit Bitbucket no longer has gets an error that says so.
+- `getPipeline` takes `includeTestReport`. With one more request it reads the failed step's test
+  report and returns how many of its tests passed, failed, errored and were skipped. The hint says
+  whether to search the log for the failing tests, or to look elsewhere because every test passed.
+  Bitbucket's report names no tests that could be relied on, so none are returned.
+- When a tool call needs the OAuth sign-in and the MCP client supports URL elicitation, as Claude
+  Code does, the Bitbucket sign-in link appears in the client instead of only on stderr. The server
+  no longer opens a second browser. A link declined or dismissed in the client fails the call at
+  once. A sign-in started from a tool call now gets the whole `BITBUCKET_MCP_AUTH_TIMEOUT_SECONDS`
+  instead of being cut off at 100 s. A Bitbucket request that times out is reported as a timeout
+  again, not as a cancellation.
+- Tool results use relaxed JSON escaping. `+ < > ' "` and non-ASCII text reach the clients that
+  read the text block (Codex, Cursor, Gemini CLI, VS Code) as themselves: 7–16% smaller on measured
+  diffs and logs. Claude Code reads `structuredContent` and is unaffected.
+- `getPullRequestDiff` and `getPipelineStepLog` hold their text to 40,000 characters
+  (`BITBUCKET_MCP_MAX_DIFF_CHARS`, `BITBUCKET_MCP_MAX_LOG_CHARS`). A default result now stays under
+  Claude Code's 50,000-character inline limit instead of being saved to a file. A line longer than
+  the budget is cut and marked, never dropped.
+- Shorter shared parameter descriptions: `tools/list` is 56,449 bytes with 23 tools, down from
+  57,910 with 22.
+- Every program a release ships now also answers protocol 2026-07-28 before it ships:
+  `server/discover` with the skills and tasks extensions, `tools/list`, `skills/list`, and a
+  mis-cased `tools/call` that must be refused.
+- New dependency: `ModelContextProtocol.Extensions.Tasks` 2.4.0, pinned exactly like the SDK it
+  extends. The Skills extension is served by hand, and its package is used only by the tests. The
+  win-x64 binary grows from 19.8 to 20.7 MB (+4.5%), nearly all of it the Tasks extension.
+
 # 1.4.0
 
 - `dnx bitbucket-mcp` runs the Native AOT binary. The NuGet package is now a pointer to one
