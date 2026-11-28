@@ -23,6 +23,20 @@ namespace Bitbucket.Mcp.Pipelines;
 /// The one rule, shared with <see cref="Diffs.DiffTruncator"/>: <b>truncation is always visible</b>.
 /// Every cut leaves a marker in the text saying what was dropped and which call would fetch it.
 /// </para>
+/// <para>
+/// <b>What is returned is bounded twice</b>: by a line count the caller can raise, and by a
+/// character budget the caller cannot, each line counted with its newline (D27). Build output is
+/// where lines run long, so the line cap alone does not bound the size. Whole lines are dropped to
+/// fit — from the front for a tail, from the back otherwise — and a cut the character budget made
+/// says that a larger <c>maxLines</c> would come back the same.
+/// </para>
+/// <para>
+/// <b>A result is never empty for want of room.</b> The last line of a tail, the first line of a
+/// head and the first match of a search always come back: a minified bundle, a JSON dump or a
+/// progress bar with no newline is one line, and it is often the one that matters. When that line
+/// alone is over the budget it is cut inside, keeping its end for a tail, its start for a head and
+/// the text around the match for a search, and a marker next to it says how much of it is shown.
+/// </para>
 /// </remarks>
 internal static class LogReducer
 {
@@ -35,6 +49,7 @@ internal static class LogReducer
     /// <summary>Reads the end of <paramref name="stream"/>, keeping at most the given budgets.</summary>
     /// <param name="stream">The log body. Consumed to the end — that is what makes the tail the tail.</param>
     /// <param name="maxLines">How many trailing lines to keep.</param>
+    /// <param name="maxChars">How many characters of trailing lines to keep.</param>
     /// <param name="byteBudget">The ring size; the most that is ever held in memory.</param>
     /// <param name="rangeStart">
     /// The offset the body starts at, from <c>Content-Range</c>. Non-zero means the first line
@@ -45,6 +60,7 @@ internal static class LogReducer
     internal static async Task<LogExcerpt> TailAsync(
         Stream stream,
         int maxLines,
+        int maxChars,
         long byteBudget,
         long rangeStart,
         long? totalBytes,
@@ -100,7 +116,11 @@ internal static class LogReducer
         // The body began mid-line if the range started past zero, or if the ring dropped a prefix.
         var partialFirstLine = (rangeStart > 0 || overflowed) && lines.Count > 0;
 
-        if (partialFirstLine)
+        // A partial line is dropped only when a whole one follows it. When it is all there is — one
+        // line longer than the ring — it is the end of the log, so it stays, marked as cut.
+        var onlyLineIsPartial = partialFirstLine && lines.Count == 1;
+
+        if (partialFirstLine && !onlyLineIsPartial)
         {
             lines.RemoveAt(0);
         }
@@ -112,7 +132,15 @@ internal static class LogReducer
             lines.RemoveRange(0, droppedForLineCap);
         }
 
-        var truncated = partialFirstLine || droppedForLineCap > 0;
+        var (droppedForSize, lineCut) = FitToCharacters(lines, maxChars, keepEnd: true, lengthKnown: !onlyLineIsPartial);
+        var cutForSize = droppedForSize > 0 || lineCut is not null;
+
+        if (onlyLineIsPartial && lineCut is null)
+        {
+            lineCut = "... [line cut: the last " + Characters(lines[0].Length) + " shown]";
+        }
+
+        var truncated = partialFirstLine || droppedForLineCap > 0 || cutForSize;
         var total = totalBytes ?? (rangeStart == 0 ? written : null);
 
         var builder = new StringBuilder();
@@ -129,6 +157,11 @@ internal static class LogReducer
             builder.Append(']').Append('\n');
         }
 
+        if (lineCut is not null)
+        {
+            builder.Append(lineCut).Append('\n');
+        }
+
         for (var i = 0; i < lines.Count; i++)
         {
             builder.Append(lines[i]).Append('\n');
@@ -141,10 +174,13 @@ internal static class LogReducer
             LinesShown = lines.Count,
             BytesShown = ordered.LongLength,
             TotalBytes = total,
-            Hint = truncated
-                ? "Earlier output was left out. Raise maxLines for more of the end, or pass pattern=\"...\" to "
-                  + "search the whole log for the failing text."
-                : null,
+            Hint = cutForSize
+                ? "Earlier output was left out, and this is as much of the end as one call returns, so a larger "
+                  + "maxLines shows no more. Pass pattern=\"...\" to search the whole log for the failing text."
+                : truncated
+                    ? "Earlier output was left out. Raise maxLines for more of the end, or pass pattern=\"...\" to "
+                      + "search the whole log for the failing text."
+                    : null,
         };
     }
 
@@ -152,6 +188,7 @@ internal static class LogReducer
     internal static async Task<LogExcerpt> HeadAsync(
         Stream stream,
         int maxLines,
+        int maxChars,
         long byteBudget,
         long? totalBytes,
         CancellationToken cancellationToken)
@@ -173,19 +210,33 @@ internal static class LogReducer
             filled += count;
         }
 
-        var lines = SplitLines(StripAnsi(Encoding.UTF8.GetString(collected, 0, filled)));
+        var text = Encoding.UTF8.GetString(collected, 0, filled);
+        var lines = SplitLines(StripAnsi(text));
         var more = lines.Count > maxLines || filled == capacity;
+
+        // A read that filled the buffer without one newline holds the start of a line whose length
+        // nobody knows yet.
+        var onlyLineIsPartial = filled == capacity && lines.Count == 1 && !text.EndsWith('\n');
 
         if (lines.Count > maxLines)
         {
             lines.RemoveRange(maxLines, lines.Count - maxLines);
         }
 
+        var (droppedForSize, lineCut) = FitToCharacters(lines, maxChars, keepEnd: false, lengthKnown: !onlyLineIsPartial);
+        var cutForSize = droppedForSize > 0 || lineCut is not null;
+        more |= cutForSize;
+
         var builder = new StringBuilder();
 
         for (var i = 0; i < lines.Count; i++)
         {
             builder.Append(lines[i]).Append('\n');
+        }
+
+        if (lineCut is not null)
+        {
+            builder.Append(lineCut).Append('\n');
         }
 
         if (more)
@@ -203,10 +254,13 @@ internal static class LogReducer
             LinesShown = lines.Count,
             BytesShown = filled,
             TotalBytes = totalBytes,
-            Hint = more
-                ? "Only the start of the log is shown. Raise maxLines, or omit mode to read the end, where a "
-                  + "failing step usually reports why."
-                : null,
+            Hint = cutForSize
+                ? "Only the start of the log is shown, as much of it as one call returns, so a larger maxLines "
+                  + "shows no more. Omit mode to read the end, where a failing step usually reports why."
+                : more
+                    ? "Only the start of the log is shown. Raise maxLines, or omit mode to read the end, where a "
+                      + "failing step usually reports why."
+                    : null,
         };
     }
 
@@ -224,6 +278,7 @@ internal static class LogReducer
         string pattern,
         int contextLines,
         int maxLines,
+        int maxChars,
         long? totalBytes,
         CancellationToken cancellationToken)
     {
@@ -244,6 +299,10 @@ internal static class LogReducer
         var lastEmittedLine = 0;
         var bytes = 0L;
         var capped = false;
+        var cappedBySize = false;
+        var cutForSize = false;
+        var matchesShown = 0;
+        var charBudget = (long) Math.Max(0, maxChars);
 
         while (await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false) is { } raw)
         {
@@ -267,32 +326,83 @@ internal static class LogReducer
 
             if (isMatch)
             {
+                var first = matchesShown == 0;
+
+                // The first match is always shown, so when it and its context do not both fit, the
+                // context gives way — visibly, as the same marker a gap between matches leaves.
+                if (first && buffered > 0 && ContextCost(before, beforeNext, buffered) + line.Length + 1 > charBudget)
+                {
+                    builder.Append("... [").Append(Count(buffered, "line", "lines")).Append(" skipped]").Append('\n');
+                    buffered = 0;
+                    cutForSize = true;
+                }
+
                 var contextStart = lineNumber - buffered;
 
                 if (lastEmittedLine != 0 && contextStart > lastEmittedLine + 1)
                 {
-                    builder.Append("... [")
-                        .Append(Count(contextStart - lastEmittedLine - 1, "line", "lines"))
-                        .Append(" skipped]")
-                        .Append('\n');
+                    var gap = "... [" + Count(contextStart - lastEmittedLine - 1, "line", "lines") + " skipped]";
+
+                    if (!Fits(builder, gap, charBudget))
+                    {
+                        capped = cappedBySize = true;
+                        continue;
+                    }
+
+                    builder.Append(gap).Append('\n');
                 }
 
-                for (var i = 0; i < buffered; i++)
+                for (var i = 0; i < buffered && !capped; i++)
                 {
-                    var index = (beforeNext - buffered + i + before.Length) % before.Length;
-                    builder.Append(before[index]).Append('\n');
-                    emitted++;
+                    var context = before[(beforeNext - buffered + i + before.Length) % before.Length];
+
+                    if (Fits(builder, context, charBudget))
+                    {
+                        builder.Append(context).Append('\n');
+                        emitted++;
+                    }
+                    else
+                    {
+                        capped = cappedBySize = true;
+                    }
                 }
 
                 buffered = 0;
 
-                builder.Append(line).Append('\n');
+                if (capped || (!first && !Fits(builder, line, charBudget)))
+                {
+                    capped = cappedBySize = true;
+                    continue;
+                }
+
+                if (Fits(builder, line, charBudget))
+                {
+                    builder.Append(line).Append('\n');
+                }
+                else
+                {
+                    var room = (int) Math.Max(1, charBudget - builder.Length - 1);
+                    var cut = CutAround(line, pattern, room);
+
+                    builder.Append(cut).Append('\n')
+                        .Append("... [line cut: ").Append(Characters(cut.Length, line.Length))
+                        .Append(" shown, around the match]").Append('\n');
+                    cutForSize = true;
+                }
+
                 emitted++;
+                matchesShown++;
                 lastEmittedLine = lineNumber;
                 after = contextLines;
             }
             else if (after > 0)
             {
+                if (!Fits(builder, line, charBudget))
+                {
+                    capped = cappedBySize = true;
+                    continue;
+                }
+
                 builder.Append(line).Append('\n');
                 emitted++;
                 lastEmittedLine = lineNumber;
@@ -317,7 +427,7 @@ internal static class LogReducer
                 .Append(Count(emitted, "line", "lines"))
                 .Append(" shown of ")
                 .Append(Count(matches, "match", "matches"))
-                .Append("; narrow pattern or raise maxLines]")
+                .Append(cappedBySize ? "; narrow pattern]" : "; narrow pattern or raise maxLines]")
                 .Append('\n');
         }
         else if (matches == 0)
@@ -328,17 +438,24 @@ internal static class LogReducer
         return new LogExcerpt
         {
             Text = builder.ToString(),
-            Truncated = capped,
+            Truncated = capped || cutForSize,
             LinesShown = emitted,
             BytesShown = bytes,
             TotalBytes = totalBytes ?? bytes,
             MatchCount = matches,
-            Hint = capped
-                ? "More lines matched than were shown. Narrow pattern, or raise maxLines."
-                : matches == 0
-                    ? "Nothing matched. Omit pattern to read the end of the log, which is where a failing step "
-                      + "usually reports why."
-                    : null,
+            Hint = (cappedBySize, cutForSize, capped, matches) switch
+            {
+                (true, _, _, _) =>
+                    "More lines matched than one call returns, so a larger maxLines shows no more. Narrow pattern.",
+                (_, true, _, _) =>
+                    "Part of the output was cut to fit one call, as the markers in the text say, so a larger "
+                    + "maxLines shows no more.",
+                (_, _, true, _) => "More lines matched than were shown. Narrow pattern, or raise maxLines.",
+                (_, _, _, 0) =>
+                    "Nothing matched. Omit pattern to read the end of the log, which is where a failing step "
+                    + "usually reports why.",
+                _ => null,
+            },
         };
     }
 
@@ -422,6 +539,126 @@ internal static class LogReducer
 
         return builder.ToString();
     }
+
+    /// <summary>
+    /// Drops whole lines from one end of <paramref name="lines"/> until the rest, each line with its
+    /// newline, fits in <paramref name="maxChars"/> — but never the last one standing, which is cut
+    /// inside instead.
+    /// </summary>
+    /// <param name="lines">The lines, cut in place.</param>
+    /// <param name="maxChars">The character budget. Negative is treated as zero.</param>
+    /// <param name="keepEnd">Keep the last lines (a tail) rather than the first.</param>
+    /// <param name="lengthKnown">
+    /// Whether the line that may be cut is whole, so that its marker can say how long it was.
+    /// </param>
+    /// <returns>How many lines were dropped, and the marker for a line that was cut, if one was.</returns>
+    private static (int Dropped, string? LineCut) FitToCharacters(
+        List<string> lines,
+        int maxChars,
+        bool keepEnd,
+        bool lengthKnown)
+    {
+        var budget = (long) Math.Max(0, maxChars);
+        var spent = 0L;
+        var kept = 0;
+
+        while (kept < lines.Count)
+        {
+            var line = keepEnd ? lines[lines.Count - 1 - kept] : lines[kept];
+
+            if (spent + line.Length + 1 > budget)
+            {
+                break;
+            }
+
+            spent += line.Length + 1;
+            kept++;
+        }
+
+        if (kept == 0 && lines.Count > 0)
+        {
+            var line = keepEnd ? lines[^1] : lines[0];
+            var room = (int) Math.Max(1, budget - 1);
+            var cut = keepEnd ? Slice(line, line.Length - room, room) : Slice(line, 0, room);
+            var shown = lengthKnown ? Characters(cut.Length, line.Length) : Characters(cut.Length);
+            var dropped = lines.Count - 1;
+
+            lines.Clear();
+            lines.Add(cut);
+
+            return (dropped, "... [line cut: the " + (keepEnd ? "last " : "first ") + shown + " shown]");
+        }
+
+        var removed = lines.Count - kept;
+
+        if (removed > 0)
+        {
+            lines.RemoveRange(keepEnd ? 0 : kept, removed);
+        }
+
+        return (removed, null);
+    }
+
+    /// <summary>
+    /// The <paramref name="room"/> characters of <paramref name="line"/> centred on the first
+    /// occurrence of <paramref name="pattern"/>, so that a search hit stays visible however far into
+    /// a long line it is.
+    /// </summary>
+    private static string CutAround(string line, string pattern, int room)
+    {
+        var hit = Math.Max(0, line.IndexOf(pattern, StringComparison.OrdinalIgnoreCase));
+        var start = Math.Clamp(hit - ((room - pattern.Length) / 2), 0, Math.Max(0, line.Length - room));
+
+        return Slice(line, start, room);
+    }
+
+    /// <summary>
+    /// <paramref name="length"/> characters of <paramref name="line"/> from <paramref name="start"/>,
+    /// moved inward rather than splitting a surrogate pair: half a character is not text, and the
+    /// encoder would write it as an escape.
+    /// </summary>
+    private static string Slice(string line, int start, int length)
+    {
+        start = Math.Clamp(start, 0, line.Length);
+        var end = Math.Min(line.Length, start + Math.Max(0, length));
+
+        if (start > 0 && start < end && char.IsLowSurrogate(line[start]))
+        {
+            start++;
+        }
+
+        if (end < line.Length && end > start && char.IsHighSurrogate(line[end - 1]))
+        {
+            end--;
+        }
+
+        return line[start..end];
+    }
+
+    /// <summary>What the context lines held back for the next match cost against the budget.</summary>
+    private static long ContextCost(string[] before, int beforeNext, int buffered)
+    {
+        var cost = 0L;
+
+        for (var i = 0; i < buffered; i++)
+        {
+            cost += before[(beforeNext - buffered + i + before.Length) % before.Length].Length + 1;
+        }
+
+        return cost;
+    }
+
+    /// <summary>Whether <paramref name="line"/> and its newline still fit in <paramref name="budget"/>.</summary>
+    private static bool Fits(StringBuilder builder, string line, long budget) =>
+        builder.Length + line.Length + 1 <= budget;
+
+    /// <summary>"40,000 characters", for a line-cut marker whose whole length is unknown.</summary>
+    private static string Characters(int shown) =>
+        string.Create(CultureInfo.InvariantCulture, $"{shown:N0} characters");
+
+    /// <summary>"40,000 of 250,000 characters", for a line-cut marker.</summary>
+    private static string Characters(int shown, int total) =>
+        string.Create(CultureInfo.InvariantCulture, $"{shown:N0} of {total:N0} characters");
 
     /// <summary>Splits on LF, tolerating CRLF, and drops the empty tail a trailing newline leaves.</summary>
     private static List<string> SplitLines(string text)

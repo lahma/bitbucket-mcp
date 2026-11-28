@@ -58,9 +58,9 @@ internal sealed class PullRequestReadTools
     public static async Task<PullRequestListResult> ListPullRequestsAsync(
         BitbucketApiClient client,
         BitbucketMcpOptions options,
-        [Description("Repository slug — the second URL segment of bitbucket.org/{workspace}/{repository}, not the repository's display name.")]
+        [Description(ParameterDescriptions.Repository)]
         string repository,
-        [Description("Workspace slug — the first URL segment of bitbucket.org/{workspace}/{repository}, not the workspace's display name. Optional when BITBUCKET_DEFAULT_WORKSPACE is set.")]
+        [Description(ParameterDescriptions.Workspace)]
         string? workspace = null,
         [Description("Which pull requests to include: OPEN, MERGED, DECLINED, SUPERSEDED or ALL (no state filter). Defaults to OPEN.")]
         string state = "OPEN",
@@ -74,7 +74,7 @@ internal sealed class PullRequestReadTools
         string? destinationBranch = null,
         [Description("Pull requests per page, clamped to 1-50. Omit for Bitbucket's default.")]
         int? pageSize = null,
-        [Description("Opaque cursor from a previous response's nextCursor — pass it back verbatim. Omit to start from the first page. When set, every other filter is ignored because the cursor already encodes them.")]
+        [Description(ParameterDescriptions.Cursor + " When set, the other filters are ignored: the cursor encodes them.")]
         string? cursor = null,
         CancellationToken cancellationToken = default)
     {
@@ -124,11 +124,11 @@ internal sealed class PullRequestReadTools
     public static async Task<PullRequestDetail> GetPullRequestAsync(
         BitbucketApiClient client,
         BitbucketMcpOptions options,
-        [Description("Repository slug — the second URL segment of bitbucket.org/{workspace}/{repository}, not the repository's display name.")]
+        [Description(ParameterDescriptions.Repository)]
         string repository,
-        [Description("The pull request number, as it appears in the pull request's URL.")]
+        [Description(ParameterDescriptions.PullRequestId)]
         int pullRequestId,
-        [Description("Workspace slug — the first URL segment of bitbucket.org/{workspace}/{repository}, not the workspace's display name. Optional when BITBUCKET_DEFAULT_WORKSPACE is set.")]
+        [Description(ParameterDescriptions.Workspace)]
         string? workspace = null,
         CancellationToken cancellationToken = default)
     {
@@ -160,17 +160,17 @@ internal sealed class PullRequestReadTools
         "Fetches a pull request's changes. With no mode and no paths it lists the changed files " +
         "(mode=\"diffstat\"); passing paths switches it to the unified diff for exactly those files, so the " +
         "two-step workflow is diffstat first, then paths. Asking for a whole pull request's diff fails on " +
-        "large ones. In diff mode the output is truncated to a line budget and every cut is marked inline — " +
-        "never treat a truncated diff as the whole change. Copy a line out of the returned diff verbatim to " +
-        "use as codeSnippet when commenting with addPullRequestComment.")]
+        "large ones. In diff mode the output is truncated to line and character budgets and every cut is " +
+        "marked inline — never treat a truncated diff as the whole change. Copy a line out of the returned " +
+        "diff verbatim to use as codeSnippet when commenting with addPullRequestComment.")]
     public static async Task<PullRequestDiffResult> GetPullRequestDiffAsync(
         BitbucketApiClient client,
         BitbucketMcpOptions options,
-        [Description("Repository slug — the second URL segment of bitbucket.org/{workspace}/{repository}, not the repository's display name.")]
+        [Description(ParameterDescriptions.Repository)]
         string repository,
-        [Description("The pull request number, as it appears in the pull request's URL.")]
+        [Description(ParameterDescriptions.PullRequestId)]
         int pullRequestId,
-        [Description("Workspace slug — the first URL segment of bitbucket.org/{workspace}/{repository}, not the workspace's display name. Optional when BITBUCKET_DEFAULT_WORKSPACE is set.")]
+        [Description(ParameterDescriptions.Workspace)]
         string? workspace = null,
         [Description("\"diffstat\" lists the changed files with per-file line counts; \"diff\" returns the unified diff text. Omit it: without paths that means diffstat, and with paths it means diff. Setting \"diffstat\" together with paths is rejected rather than silently ignored.")]
         string? mode = null,
@@ -182,7 +182,7 @@ internal sealed class PullRequestReadTools
         bool ignoreWhitespace = false,
         [Description("Cap on the diff lines returned per file before truncation. Only meaningful in mode=\"diff\". Omit for the server default (BITBUCKET_MCP_MAX_LINES_PER_FILE, 400).")]
         int? maxLinesPerFile = null,
-        [Description("Opaque cursor from a previous response's nextCursor — pass it back verbatim. Only meaningful in mode=\"diffstat\", which is the paginated mode.")]
+        [Description(ParameterDescriptions.Cursor + " Only meaningful in mode=\"diffstat\", the paginated mode.")]
         string? cursor = null,
         CancellationToken cancellationToken = default)
     {
@@ -233,7 +233,8 @@ internal sealed class PullRequestReadTools
             var truncated = DiffTruncator.Truncate(
                 files,
                 maxLinesPerFile ?? options.MaxLinesPerFile,
-                options.MaxDiffLines);
+                options.MaxDiffLines,
+                options.MaxDiffChars);
 
             return new PullRequestDiffResult
             {
@@ -259,17 +260,17 @@ internal sealed class PullRequestReadTools
     public static async Task<CommentListResult> GetPullRequestCommentsAsync(
         BitbucketApiClient client,
         BitbucketMcpOptions options,
-        [Description("Repository slug — the second URL segment of bitbucket.org/{workspace}/{repository}, not the repository's display name.")]
+        [Description(ParameterDescriptions.Repository)]
         string repository,
-        [Description("The pull request number, as it appears in the pull request's URL.")]
+        [Description(ParameterDescriptions.PullRequestId)]
         int pullRequestId,
-        [Description("Workspace slug — the first URL segment of bitbucket.org/{workspace}/{repository}, not the workspace's display name. Optional when BITBUCKET_DEFAULT_WORKSPACE is set.")]
+        [Description(ParameterDescriptions.Workspace)]
         string? workspace = null,
         [Description("Leave out threads already marked resolved — their top-level comment and the replies under it. The filter applies per page, so a page can hold fewer comments than pageSize; a reply whose thread starts on an earlier page is kept. Omit for every comment.")]
         bool? unresolvedOnly = null,
         [Description("Comments per page, clamped to 1-50. Omit for Bitbucket's default.")]
         int? pageSize = null,
-        [Description("Opaque cursor from a previous response's nextCursor — pass it back verbatim. Omit to start from the first page.")]
+        [Description(ParameterDescriptions.Cursor)]
         string? cursor = null,
         CancellationToken cancellationToken = default)
     {
@@ -314,13 +315,13 @@ internal sealed class PullRequestReadTools
     public static async Task<DefaultReviewerListResult> ListDefaultReviewersAsync(
         BitbucketApiClient client,
         BitbucketMcpOptions options,
-        [Description("Repository slug — the second URL segment of bitbucket.org/{workspace}/{repository}, not the repository's display name.")]
+        [Description(ParameterDescriptions.Repository)]
         string repository,
-        [Description("Workspace slug — the first URL segment of bitbucket.org/{workspace}/{repository}, not the workspace's display name. Optional when BITBUCKET_DEFAULT_WORKSPACE is set.")]
+        [Description(ParameterDescriptions.Workspace)]
         string? workspace = null,
         [Description("Reviewers per page, clamped to 1-50. Omit for Bitbucket's default.")]
         int? pageSize = null,
-        [Description("Opaque cursor from a previous response's nextCursor — pass it back verbatim. Omit to start from the first page.")]
+        [Description(ParameterDescriptions.Cursor)]
         string? cursor = null,
         CancellationToken cancellationToken = default)
     {
@@ -361,15 +362,15 @@ internal sealed class PullRequestReadTools
     public static async Task<PullRequestStatusListResult> ListPullRequestStatusesAsync(
         BitbucketApiClient client,
         BitbucketMcpOptions options,
-        [Description("Repository slug — the second URL segment of bitbucket.org/{workspace}/{repository}, not the repository's display name.")]
+        [Description(ParameterDescriptions.Repository)]
         string repository,
-        [Description("The pull request number, as it appears in the pull request's URL.")]
+        [Description(ParameterDescriptions.PullRequestId)]
         int pullRequestId,
-        [Description("Workspace slug — the first URL segment of bitbucket.org/{workspace}/{repository}, not the workspace's display name. Optional when BITBUCKET_DEFAULT_WORKSPACE is set.")]
+        [Description(ParameterDescriptions.Workspace)]
         string? workspace = null,
         [Description("Statuses per page, clamped to 1-50. Omit for Bitbucket's default.")]
         int? pageSize = null,
-        [Description("Opaque cursor from a previous response's nextCursor — pass it back verbatim. Omit to start from the first page.")]
+        [Description(ParameterDescriptions.Cursor)]
         string? cursor = null,
         CancellationToken cancellationToken = default)
     {
@@ -411,15 +412,15 @@ internal sealed class PullRequestReadTools
     public static async Task<PullRequestTaskListResult> ListPullRequestTasksAsync(
         BitbucketApiClient client,
         BitbucketMcpOptions options,
-        [Description("Repository slug — the second URL segment of bitbucket.org/{workspace}/{repository}, not the repository's display name.")]
+        [Description(ParameterDescriptions.Repository)]
         string repository,
-        [Description("The pull request number, as it appears in the pull request's URL.")]
+        [Description(ParameterDescriptions.PullRequestId)]
         int pullRequestId,
-        [Description("Workspace slug — the first URL segment of bitbucket.org/{workspace}/{repository}, not the workspace's display name. Optional when BITBUCKET_DEFAULT_WORKSPACE is set.")]
+        [Description(ParameterDescriptions.Workspace)]
         string? workspace = null,
         [Description("Tasks per page, clamped to 1-50. Omit for Bitbucket's default.")]
         int? pageSize = null,
-        [Description("Opaque cursor from a previous response's nextCursor — pass it back verbatim. Omit to start from the first page.")]
+        [Description(ParameterDescriptions.Cursor)]
         string? cursor = null,
         CancellationToken cancellationToken = default)
     {
@@ -463,11 +464,11 @@ internal sealed class PullRequestReadTools
     public static async Task<PullRequestMergeabilityResult> GetPullRequestMergeabilityAsync(
         BitbucketApiClient client,
         BitbucketMcpOptions options,
-        [Description("Repository slug — the second URL segment of bitbucket.org/{workspace}/{repository}, not the repository's display name.")]
+        [Description(ParameterDescriptions.Repository)]
         string repository,
-        [Description("The pull request number, as it appears in the pull request's URL.")]
+        [Description(ParameterDescriptions.PullRequestId)]
         int pullRequestId,
-        [Description("Workspace slug — the first URL segment of bitbucket.org/{workspace}/{repository}, not the workspace's display name. Optional when BITBUCKET_DEFAULT_WORKSPACE is set.")]
+        [Description(ParameterDescriptions.Workspace)]
         string? workspace = null,
         CancellationToken cancellationToken = default)
     {

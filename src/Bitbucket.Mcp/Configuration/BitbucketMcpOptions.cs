@@ -34,6 +34,20 @@ internal sealed record BitbucketMcpOptions
     /// <summary>Default cap on the total number of diff lines returned by one call.</summary>
     internal const int DefaultMaxDiffLines = 4000;
 
+    /// <summary>
+    /// Default for <see cref="MaxDiffChars"/> and <see cref="MaxLogChars"/>: 40,000 characters of
+    /// text, so that the JSON of the result — escaping, the fields around the text and all — stays
+    /// under the 50,000 characters above which Claude Code moves a tool result into a file and hands
+    /// the model a path instead (D27).
+    /// </summary>
+    internal const int DefaultMaxResultChars = 40_000;
+
+    /// <summary>Default for <see cref="MaxDiffChars"/>.</summary>
+    internal const int DefaultMaxDiffChars = DefaultMaxResultChars;
+
+    /// <summary>Default for <see cref="MaxLogChars"/>.</summary>
+    internal const int DefaultMaxLogChars = DefaultMaxResultChars;
+
     /// <summary>Default for <see cref="MaxLogLines"/>.</summary>
     internal const int DefaultMaxLogLines = 200;
 
@@ -165,6 +179,12 @@ internal sealed record BitbucketMcpOptions
     /// <summary><c>BITBUCKET_MCP_MAX_DIFF_LINES</c> — diff truncation default, per response.</summary>
     internal int MaxDiffLines { get; init; } = DefaultMaxDiffLines;
 
+    /// <summary>
+    /// <c>BITBUCKET_MCP_MAX_DIFF_CHARS</c> — the characters of diff text one response holds, headers
+    /// and markers included. Applies alongside the two line budgets; whichever runs out first cuts.
+    /// </summary>
+    internal int MaxDiffChars { get; init; } = DefaultMaxDiffChars;
+
     /// <summary><c>BITBUCKET_MCP_MAX_LOG_LINES</c> — pipeline log lines returned per call.</summary>
     internal int MaxLogLines { get; init; } = DefaultMaxLogLines;
 
@@ -173,6 +193,13 @@ internal sealed record BitbucketMcpOptions
     /// upper bound on what a log costs in memory however large the file is.
     /// </summary>
     internal int MaxLogBytes { get; init; } = DefaultMaxLogBytes;
+
+    /// <summary>
+    /// <c>BITBUCKET_MCP_MAX_LOG_CHARS</c> — the characters of log text one response holds, applied
+    /// alongside the line cap in every mode. <see cref="MaxLogBytes"/> bounds what is read;
+    /// this bounds what is returned.
+    /// </summary>
+    internal int MaxLogChars { get; init; } = DefaultMaxLogChars;
 
     /// <summary>Reads the options from the process environment.</summary>
     internal static BitbucketMcpOptions FromEnvironment() =>
@@ -214,8 +241,10 @@ internal sealed record BitbucketMcpOptions
             LogLevel = ReadLogLevel(read, "BITBUCKET_MCP_LOG_LEVEL", DefaultLogLevel),
             MaxLinesPerFile = ReadInt32(read, "BITBUCKET_MCP_MAX_LINES_PER_FILE", DefaultMaxLinesPerFile, 1, 100_000),
             MaxDiffLines = ReadInt32(read, "BITBUCKET_MCP_MAX_DIFF_LINES", DefaultMaxDiffLines, 1, 1_000_000),
+            MaxDiffChars = ReadInt32(read, "BITBUCKET_MCP_MAX_DIFF_CHARS", DefaultMaxDiffChars, 1_000, 10_000_000),
             MaxLogLines = ReadInt32(read, "BITBUCKET_MCP_MAX_LOG_LINES", DefaultMaxLogLines, 1, 5_000),
             MaxLogBytes = ReadInt32(read, "BITBUCKET_MCP_MAX_LOG_BYTES", DefaultMaxLogBytes, 4_096, 8 * 1024 * 1024),
+            MaxLogChars = ReadInt32(read, "BITBUCKET_MCP_MAX_LOG_CHARS", DefaultMaxLogChars, 1_000, 10_000_000),
         };
     }
 

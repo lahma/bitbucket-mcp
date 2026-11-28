@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 
 using Bitbucket.Mcp.Authentication;
@@ -176,10 +177,26 @@ internal static class McpServerSetup
     /// Factored out of <see cref="RunStdioAsync"/> so the schema tests can generate schemas with the
     /// exact options the server ships, rather than a hand-rolled copy that could drift out of step.
     /// </para>
+    /// <para>
+    /// These options also write the text block of a structured result, the copy of its JSON that
+    /// Codex, Cursor, Gemini CLI, VS Code and most other clients hand the model; Claude Code hands it
+    /// <c>structuredContent</c> instead, so this changes nothing in Claude Code's context. The
+    /// default encoder spells every <c>+</c>, <c>&lt;</c>, <c>&gt;</c>, <c>'</c> and <c>"</c> — most
+    /// of a diff — and every non-ASCII character as a six-character escape, which made this server's
+    /// results 7–16% larger than relaxed escaping does (D27). Relaxed escaping is safe here because
+    /// the text is never embedded in HTML or a script, which is what the escaped
+    /// <c>&lt; &gt; ' + &amp;</c> defend against, and escaping non-ASCII buys nothing either: the
+    /// text travels as a JSON-RPC string, which the SDK's protocol serializer escapes again with its
+    /// own encoder on the way to the wire. Quotes, backslashes and control
+    /// characters are still escaped, so the text stays valid JSON.
+    /// </para>
     /// </remarks>
     internal static JsonSerializerOptions CreateToolSerializerOptions()
     {
-        var jsonOptions = new JsonSerializerOptions(McpJsonUtilities.DefaultOptions);
+        var jsonOptions = new JsonSerializerOptions(McpJsonUtilities.DefaultOptions)
+        {
+            Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        };
         jsonOptions.TypeInfoResolverChain.Clear();
         jsonOptions.TypeInfoResolverChain.Add(BitbucketToolJsonContext.Default);
         jsonOptions.TypeInfoResolverChain.Add(McpJsonUtilities.DefaultOptions.TypeInfoResolver!);

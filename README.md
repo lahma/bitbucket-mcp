@@ -402,8 +402,10 @@ to report it — stdout is the protocol channel).
 | `BITBUCKET_MCP_LOG_LEVEL` | `Information` | Minimum level for the stderr logger: `Trace`, `Debug`, `Information`, `Warning`, `Error`, `Critical`, `None`. |
 | `BITBUCKET_MCP_MAX_LINES_PER_FILE` | `400` | Diff lines returned per file before truncation (1–100000). Overridable per call with `maxLinesPerFile`. |
 | `BITBUCKET_MCP_MAX_DIFF_LINES` | `4000` | Diff lines returned per response before truncation (1–1000000). |
+| `BITBUCKET_MCP_MAX_DIFF_CHARS` | `40000` | Characters of diff text returned per response before truncation (1000–10000000), headers and truncation markers included. The default keeps a result under the 50,000 characters above which Claude Code saves a tool result to a file instead of showing it to the model; raise it for a client without that limit. |
 | `BITBUCKET_MCP_MAX_LOG_LINES` | `200` | Pipeline log lines returned per call (1–5000). Overridable per call with `maxLines`. |
 | `BITBUCKET_MCP_MAX_LOG_BYTES` | `262144` | Byte budget for one log read (4096–8388608), and therefore the upper bound on what a log costs in memory however large the file is. |
+| `BITBUCKET_MCP_MAX_LOG_CHARS` | `40000` | Characters of log text returned per call before truncation (1000–10000000), in every mode. Sized like `BITBUCKET_MCP_MAX_DIFF_CHARS`. |
 
 ## Usage
 

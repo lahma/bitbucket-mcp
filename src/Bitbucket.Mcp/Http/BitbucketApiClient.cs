@@ -650,6 +650,7 @@ internal sealed class BitbucketApiClient : IDisposable
         string? pattern,
         int contextLines,
         int maxLines,
+        int maxChars,
         long byteBudget,
         CancellationToken cancellationToken = default)
     {
@@ -682,15 +683,15 @@ internal sealed class BitbucketApiClient : IDisposable
             return mode switch
             {
                 LogReadMode.Head => await LogReducer
-                    .HeadAsync(stream, maxLines, byteBudget, totalBytes, cancellationToken)
+                    .HeadAsync(stream, maxLines, maxChars, byteBudget, totalBytes, cancellationToken)
                     .ConfigureAwait(false),
 
                 LogReadMode.Search => await LogReducer
-                    .SearchAsync(stream, pattern!, contextLines, maxLines, totalBytes, cancellationToken)
+                    .SearchAsync(stream, pattern!, contextLines, maxLines, maxChars, totalBytes, cancellationToken)
                     .ConfigureAwait(false),
 
                 _ => await LogReducer
-                    .TailAsync(stream, maxLines, byteBudget, rangeStart, totalBytes, cancellationToken)
+                    .TailAsync(stream, maxLines, maxChars, byteBudget, rangeStart, totalBytes, cancellationToken)
                     .ConfigureAwait(false),
             };
         }

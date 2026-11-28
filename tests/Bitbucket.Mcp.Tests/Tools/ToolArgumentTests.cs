@@ -1,15 +1,9 @@
-using System.IO.Pipelines;
 using System.Text.Json;
 
 using Bitbucket.Mcp.Tools;
 
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging.Abstractions;
-
 using ModelContextProtocol;
-using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
-using ModelContextProtocol.Server;
 
 namespace Bitbucket.Mcp.Tests.Tools;
 
@@ -154,73 +148,5 @@ public class ToolArgumentTests
         }
     }
 
-    private static JsonElement Json(string json)
-    {
-        using var document = JsonDocument.Parse(json);
-        return document.RootElement.Clone();
-    }
-
-    /// <summary>
-    /// The production tool registration (<see cref="McpServerSetup.WithBitbucketTools"/>) served over
-    /// a pair of in-memory pipes, with a real <see cref="McpClient"/> on the other end.
-    /// </summary>
-    private sealed class InMemoryServer : IAsyncDisposable
-    {
-        private readonly ServiceProvider _provider;
-        private readonly CancellationTokenSource _stop;
-        private readonly Task _running;
-
-        private InMemoryServer(ServiceProvider provider, CancellationTokenSource stop, Task running, McpClient client)
-        {
-            _provider = provider;
-            _stop = stop;
-            _running = running;
-            Client = client;
-        }
-
-        internal McpClient Client { get; }
-
-        internal static async Task<InMemoryServer> StartAsync(StubHttpMessageHandler handler)
-        {
-            var clientToServer = new Pipe();
-            var serverToClient = new Pipe();
-
-            var services = new ServiceCollection();
-            services.AddLogging();
-            services.AddSingleton(ToolTestHost.CreateOptions());
-            services.AddSingleton(_ => ToolTestHost.CreateClient(handler));
-            services
-                .AddMcpServer()
-                .WithStreamServerTransport(clientToServer.Reader.AsStream(), serverToClient.Writer.AsStream())
-                .WithBitbucketTools(McpServerSetup.CreateToolSerializerOptions());
-
-            var provider = services.BuildServiceProvider();
-            var stop = new CancellationTokenSource();
-            var running = provider.GetRequiredService<McpServer>().RunAsync(stop.Token);
-
-            var client = await McpClient.CreateAsync(
-                new StreamClientTransport(clientToServer.Writer.AsStream(), serverToClient.Reader.AsStream(), NullLoggerFactory.Instance),
-                cancellationToken: TestContext.CurrentContext.CancellationToken);
-
-            return new InMemoryServer(provider, stop, running, client);
-        }
-
-        public async ValueTask DisposeAsync()
-        {
-            await Client.DisposeAsync();
-            await _stop.CancelAsync();
-
-            try
-            {
-                await _running;
-            }
-            catch (OperationCanceledException)
-            {
-                // The server loop ends by cancellation; that is the normal shutdown.
-            }
-
-            _stop.Dispose();
-            await _provider.DisposeAsync();
-        }
-    }
+    private static JsonElement Json(string json) => InMemoryServer.Json(json);
 }
