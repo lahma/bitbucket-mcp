@@ -583,6 +583,21 @@ supports the extension lists the skill beside the tools, so a server installed w
 tools. Claude Code loads MCP skills from 2.1.331, over protocol revision 2026-07-28; VS Code has them
 on by default since 1.147.
 
+Claude Code decides whether to use 2026-07-28 when it starts the server. A stdio server that is slow
+to start can end up on the older handshake, which has no MCP skills, and with
+`MCP_PROTOCOL_NEGOTIATION` unset Claude Code can skip asking a stdio server again for up to seven
+days. The binary itself starts in milliseconds, but the first `dnx` run of a version, after an
+install or an upgrade, downloads the package first, which can take several seconds. So after
+installing or upgrading, start that version once yourself before Claude Code does:
+
+```bash
+dnx bitbucket-mcp@1.4.0 --yes status
+```
+
+Any command that starts the binary works; `status` also shows which credential the server will
+use. If the skill still does not appear, set `MCP_PROTOCOL_NEGOTIATION=auto` for Claude Code and
+select **Reconnect** on the server's `/mcp` page; *[Troubleshooting](#troubleshooting)* has the rest.
+
 Claude Code does not load MCP skills everywhere yet: not in `claude -p` or the Agent SDK, not on
 Bedrock or Vertex or with an API-key login, and on Team and Enterprise plans only once an admin
 enables them. The plugin below installs the skill as a plugin skill, which works in all of those.
@@ -751,6 +766,17 @@ months unused** expires, and once it has, there is nothing left to renew silentl
 to be established again. Run `bitbucket-mcp login`. Nothing else needs changing: the consumer, its
 permissions and the environment variables are all still valid. Normal use never hits this, because
 every silent renewal counts as a use.
+
+**Claude Code lists the tools but not the skill.** Run `/mcp` and open the server's page. If it
+has no **Protocol** row, Claude Code is using the older handshake, which carries no MCP skills. After
+an install or an upgrade, the likely cause is a slow first start while `dnx` downloaded the package,
+and Claude Code can then skip asking again for up to seven days. Run the version once yourself
+(`dnx bitbucket-mcp@1.4.0 --yes status`), set `MCP_PROTOCOL_NEGOTIATION=auto` in the environment
+Claude Code starts in so that it asks again sooner, and select **Reconnect**. If the row is there
+and the skill still is not, check that your setup is one
+[where Claude Code has MCP skills](https://code.claude.com/docs/en/mcp#requirements-for-skills-from-mcp-servers),
+and that `BITBUCKET_MCP_SKILLS` is not `off`. The plugin sets it to `off` on purpose, because it
+installs the skill itself.
 
 **Nothing works and you want to see why.** `BITBUCKET_MCP_LOG_LEVEL=Debug`. All logging goes to
 stderr; MCP clients usually surface it in a server log pane.
