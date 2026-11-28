@@ -28,6 +28,22 @@ namespace Bitbucket.Mcp;
 internal static class McpServerSetup
 {
     /// <summary>
+    /// Logs one warning for each value the configuration could not use, each naming the variable,
+    /// the value it ignored and the default used instead. The options are read before any logger
+    /// exists, so this is the first moment they can be reported.
+    /// </summary>
+    internal static void ReportRejectedValues(ILogger logger, BitbucketMcpOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(logger);
+        ArgumentNullException.ThrowIfNull(options);
+
+        foreach (var rejected in options.RejectedValues)
+        {
+            logger.LogWarning("{RejectedValue}", rejected.Message);
+        }
+    }
+
+    /// <summary>
     /// Runs the server until stdin closes or the process is asked to shut down, then returns the
     /// process exit code.
     /// </summary>
@@ -109,6 +125,8 @@ internal static class McpServerSetup
         // The error funnel's only dependency. Resolved here rather than passed into every tool
         // method, so that no tool signature carries a parameter the schema then has to exclude.
         ToolErrors.UseLoggerFactory(provider.GetRequiredService<ILoggerFactory>());
+
+        ReportRejectedValues(provider.GetRequiredService<ILoggerFactory>().CreateLogger(typeof(McpServerSetup)), options);
 
         // The SDK registers McpServer as a singleton; running it directly is the SDK's own AOT
         // test-app shape (D3).

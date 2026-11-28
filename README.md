@@ -395,8 +395,10 @@ wrong. It is the workspace **slug** — the first URL segment of
 
 Configuration is environment variables only; there are no config files and no configuration
 providers. Every value is read once at startup, and a malformed or out-of-range value falls back
-to the documented default rather than failing the process (in server mode there would be nowhere
-to report it — stdout is the protocol channel).
+to the documented default rather than failing the process, since in server mode stdout is the
+protocol channel. Each one that falls back is reported: the server logs a warning to stderr at
+startup naming the variable, the value it ignored and the default it uses, and
+`bitbucket-mcp status` lists the same lines.
 
 | Variable | Default | Meaning |
 |---|---|---|

@@ -11,10 +11,12 @@ namespace Bitbucket.Mcp.Configuration;
 /// </summary>
 /// <remarks>
 /// <para>
-/// <see cref="FromEnvironment()"/> never throws. A malformed number or log level falls back to the
-/// documented default, because failing startup over a typo would leave the MCP client with a dead
-/// server and no way to see why — stdout is the protocol channel, so there is nowhere to complain.
-/// Anything genuinely unusable (missing credentials) surfaces on first use as an actionable error.
+/// <see cref="FromEnvironment()"/> never throws. A malformed number, flag or log level falls back to
+/// the documented default, because failing startup over a typo would leave the MCP client with a
+/// dead server and no way to see why: stdout is the protocol channel. Each such fallback is recorded
+/// in <see cref="RejectedValues"/>, which the server logs to stderr once a logger exists and
+/// <c>status</c> lists. Anything genuinely unusable (missing credentials) surfaces on first use as an
+/// actionable error.
 /// </para>
 /// </remarks>
 internal sealed record BitbucketMcpOptions
@@ -181,6 +183,12 @@ internal sealed record BitbucketMcpOptions
     /// <summary><c>BITBUCKET_MCP_LOG_LEVEL</c> — minimum level for the stderr logger.</summary>
     internal LogLevel LogLevel { get; init; } = DefaultLogLevel;
 
+    /// <summary>
+    /// The variables that were set to a value this server could not use, each already replaced by
+    /// its default. Empty when every value was usable.
+    /// </summary>
+    internal IReadOnlyList<RejectedValue> RejectedValues { get; init; } = [];
+
     /// <summary><c>BITBUCKET_MCP_MAX_LINES_PER_FILE</c> — diff truncation default, per file.</summary>
     internal int MaxLinesPerFile { get; init; } = DefaultMaxLinesPerFile;
 
@@ -229,6 +237,8 @@ internal sealed record BitbucketMcpOptions
         var email = ReadConfigured(read, "BITBUCKET_EMAIL");
         var apiToken = ReadConfigured(read, "BITBUCKET_API_TOKEN");
         var oauthKey = ReadConfigured(read, "BITBUCKET_OAUTH_KEY");
+        var skills = ReadConfigured(read, "BITBUCKET_MCP_SKILLS");
+        var rejected = new List<RejectedValue>();
 
         return new BitbucketMcpOptions
         {
@@ -241,20 +251,21 @@ internal sealed record BitbucketMcpOptions
             OAuthKey = oauthKey.Value,
             OAuthKeyVariable = oauthKey.Source,
             OAuthSecret = ReadConfigured(read, "BITBUCKET_OAUTH_SECRET").Value,
-            OAuthCallbackPort = ReadInt32(read, "BITBUCKET_OAUTH_CALLBACK_PORT", DefaultOAuthCallbackPort, 1, 65535),
+            OAuthCallbackPort = ReadInt32(read, "BITBUCKET_OAUTH_CALLBACK_PORT", DefaultOAuthCallbackPort, 1, 65535, rejected),
             OAuthCallbackHost = ReadString(read, "BITBUCKET_OAUTH_CALLBACK_HOST") ?? DefaultOAuthCallbackHost,
             DefaultWorkspace = ReadConfigured(read, "BITBUCKET_DEFAULT_WORKSPACE").Value,
             TokenFilePath = ReadString(read, "BITBUCKET_MCP_TOKEN_FILE"),
-            NoBrowser = ParseBoolean(ReadString(read, "BITBUCKET_MCP_NO_BROWSER"), defaultValue: false),
-            ServeSkills = ParseBoolean(ReadConfigured(read, "BITBUCKET_MCP_SKILLS").Value, defaultValue: true),
-            AuthTimeoutSeconds = ReadInt32(read, "BITBUCKET_MCP_AUTH_TIMEOUT_SECONDS", DefaultAuthTimeoutSeconds, 1, 3600),
-            LogLevel = ReadLogLevel(read, "BITBUCKET_MCP_LOG_LEVEL", DefaultLogLevel),
-            MaxLinesPerFile = ReadInt32(read, "BITBUCKET_MCP_MAX_LINES_PER_FILE", DefaultMaxLinesPerFile, 1, 100_000),
-            MaxDiffLines = ReadInt32(read, "BITBUCKET_MCP_MAX_DIFF_LINES", DefaultMaxDiffLines, 1, 1_000_000),
-            MaxDiffChars = ReadInt32(read, "BITBUCKET_MCP_MAX_DIFF_CHARS", DefaultMaxDiffChars, 1_000, 10_000_000),
-            MaxLogLines = ReadInt32(read, "BITBUCKET_MCP_MAX_LOG_LINES", DefaultMaxLogLines, 1, 5_000),
-            MaxLogBytes = ReadInt32(read, "BITBUCKET_MCP_MAX_LOG_BYTES", DefaultMaxLogBytes, 4_096, 8 * 1024 * 1024),
-            MaxLogChars = ReadInt32(read, "BITBUCKET_MCP_MAX_LOG_CHARS", DefaultMaxLogChars, 1_000, 10_000_000),
+            NoBrowser = ReadFlag(ReadString(read, "BITBUCKET_MCP_NO_BROWSER"), "BITBUCKET_MCP_NO_BROWSER", defaultValue: false, rejected),
+            ServeSkills = ReadFlag(skills.Value, skills.Source, defaultValue: true, rejected),
+            AuthTimeoutSeconds = ReadInt32(read, "BITBUCKET_MCP_AUTH_TIMEOUT_SECONDS", DefaultAuthTimeoutSeconds, 1, 3600, rejected),
+            LogLevel = ReadLogLevel(read, "BITBUCKET_MCP_LOG_LEVEL", DefaultLogLevel, rejected),
+            MaxLinesPerFile = ReadInt32(read, "BITBUCKET_MCP_MAX_LINES_PER_FILE", DefaultMaxLinesPerFile, 1, 100_000, rejected),
+            MaxDiffLines = ReadInt32(read, "BITBUCKET_MCP_MAX_DIFF_LINES", DefaultMaxDiffLines, 1, 1_000_000, rejected),
+            MaxDiffChars = ReadInt32(read, "BITBUCKET_MCP_MAX_DIFF_CHARS", DefaultMaxDiffChars, 1_000, 10_000_000, rejected),
+            MaxLogLines = ReadInt32(read, "BITBUCKET_MCP_MAX_LOG_LINES", DefaultMaxLogLines, 1, 5_000, rejected),
+            MaxLogBytes = ReadInt32(read, "BITBUCKET_MCP_MAX_LOG_BYTES", DefaultMaxLogBytes, 4_096, 8 * 1024 * 1024, rejected),
+            MaxLogChars = ReadInt32(read, "BITBUCKET_MCP_MAX_LOG_CHARS", DefaultMaxLogChars, 1_000, 10_000_000, rejected),
+            RejectedValues = rejected,
         };
     }
 
@@ -287,42 +298,89 @@ internal sealed record BitbucketMcpOptions
         return string.IsNullOrWhiteSpace(raw) ? null : raw.Trim();
     }
 
-    /// <summary>Parses an integer, falling back to <paramref name="defaultValue"/> when unparsable or out of range.</summary>
-    private static int ReadInt32(Func<string, string?> read, string name, int defaultValue, int min, int max)
+    /// <summary>
+    /// Parses an integer, falling back to <paramref name="defaultValue"/>, and recording it, when the
+    /// value is unparsable or out of range.
+    /// </summary>
+    private static int ReadInt32(
+        Func<string, string?> read,
+        string name,
+        int defaultValue,
+        int min,
+        int max,
+        List<RejectedValue> rejected)
     {
-        var raw = ReadString(read, name);
-
-        if (raw is null || !int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var value))
+        if (ReadString(read, name) is not { } raw)
         {
             return defaultValue;
         }
 
-        return value < min || value > max ? defaultValue : value;
+        if (int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var value) && value >= min && value <= max)
+        {
+            return value;
+        }
+
+        rejected.Add(new RejectedValue(
+            name,
+            raw,
+            string.Create(CultureInfo.InvariantCulture, $"a whole number from {min} to {max}"),
+            defaultValue.ToString(CultureInfo.InvariantCulture)));
+
+        return defaultValue;
     }
 
     /// <summary>
     /// Parses a boolean flag. <c>1/true/yes/on</c> and <c>0/false/no/off</c> are accepted (either
-    /// case); anything else falls back to <paramref name="defaultValue"/>.
+    /// case); anything else falls back to <paramref name="defaultValue"/>, and is recorded.
     /// </summary>
-    private static bool ParseBoolean(string? raw, bool defaultValue) =>
-        raw?.ToUpperInvariant() switch
-        {
-            "1" or "TRUE" or "YES" or "ON" => true,
-            "0" or "FALSE" or "NO" or "OFF" => false,
-            _ => defaultValue,
-        };
-
-    /// <summary>Parses a <see cref="Microsoft.Extensions.Logging.LogLevel"/> name, falling back to the default.</summary>
-    private static LogLevel ReadLogLevel(Func<string, string?> read, string name, LogLevel defaultValue)
+    /// <param name="raw">The trimmed value, or <see langword="null"/> when the flag is unset.</param>
+    /// <param name="variable">The variable <paramref name="raw"/> came from.</param>
+    /// <param name="defaultValue">The flag's value when unset or unusable.</param>
+    /// <param name="rejected">Where an unusable value is recorded.</param>
+    private static bool ReadFlag(string? raw, string? variable, bool defaultValue, List<RejectedValue> rejected)
     {
-        var raw = ReadString(read, name);
+        switch (raw?.ToUpperInvariant())
+        {
+            case null:
+                return defaultValue;
+            case "1" or "TRUE" or "YES" or "ON":
+                return true;
+            case "0" or "FALSE" or "NO" or "OFF":
+                return false;
+            default:
+                rejected.Add(new RejectedValue(
+                    variable ?? "?",
+                    raw,
+                    "one of 1, true, yes, on, 0, false, no or off",
+                    defaultValue ? "on" : "off"));
 
-        // Enum.TryParse also accepts raw numbers, so IsDefined is what actually rejects "42".
-        if (raw is null || !Enum.TryParse<LogLevel>(raw, ignoreCase: true, out var level) || !Enum.IsDefined(level))
+                return defaultValue;
+        }
+    }
+
+    /// <summary>
+    /// Parses a <see cref="Microsoft.Extensions.Logging.LogLevel"/> name, falling back to the default,
+    /// and recording it, when the value names no level.
+    /// </summary>
+    private static LogLevel ReadLogLevel(Func<string, string?> read, string name, LogLevel defaultValue, List<RejectedValue> rejected)
+    {
+        if (ReadString(read, name) is not { } raw)
         {
             return defaultValue;
         }
 
-        return level;
+        // Enum.TryParse also accepts raw numbers, so IsDefined is what actually rejects "42".
+        if (Enum.TryParse<LogLevel>(raw, ignoreCase: true, out var level) && Enum.IsDefined(level))
+        {
+            return level;
+        }
+
+        rejected.Add(new RejectedValue(
+            name,
+            raw,
+            "a log level: Trace, Debug, Information, Warning, Error, Critical or None",
+            defaultValue.ToString()));
+
+        return defaultValue;
     }
 }
