@@ -110,13 +110,50 @@ internal static partial class ResultMapper
         };
     }
 
+    /// <summary>The most of a failure's message a result keeps.</summary>
+    internal const int FailedTestMessageLength = 500;
+
+    /// <summary>The most of the start of a failure's stack trace a result keeps.</summary>
+    internal const int FailedTestStackTraceHead = 600;
+
     /// <summary>
-    /// Adds the failed step's test report to a run: its counts, and a hint that says what they mean
-    /// for where to look next.
+    /// The most of the end of a failure's stack trace a result keeps: where a framework that prints
+    /// the source around the failure, as pytest does, names the file and the line.
+    /// </summary>
+    internal const int FailedTestStackTraceTail = 200;
+
+    /// <summary>Where a hint sends a reader for failing tests the report does not name.</summary>
+    private const string FailingTestLogSearch =
+        "getPipelineStepLog and a pattern for the test framework's failure line, such as \"FAIL\", "
+        + "\"FAILED\" or \"Tests run:\"";
+
+    /// <summary>How many of a report's tests failed or errored: the ones the case list names.</summary>
+    internal static int FailingTests(PipelineTestReportDto report)
+    {
+        ArgumentNullException.ThrowIfNull(report);
+
+        return report.FailedTestCases.GetValueOrDefault() + report.ErrorTestCases.GetValueOrDefault();
+    }
+
+    /// <summary>
+    /// Adds the failed step's test report to a run: its counts, its failing tests by name, and a
+    /// hint that says what they mean for where to look next.
     /// </summary>
     /// <param name="detail">The run, as <see cref="Pipeline"/> mapped it; it names the failed step.</param>
     /// <param name="report">The step's report, or <see langword="null"/> when it published none.</param>
-    internal static PipelineDetail WithTestReport(PipelineDetail detail, PipelineTestReportDto? report)
+    /// <param name="failedCases">
+    /// The report's failing cases, when some failed and they were read; <see langword="null"/>
+    /// otherwise.
+    /// </param>
+    /// <param name="failedCasesUnreadable">
+    /// Why the failing cases could not be read, from <see cref="FollowUpFailure.Describe"/>, when
+    /// they could not.
+    /// </param>
+    internal static PipelineDetail WithTestReport(
+        PipelineDetail detail,
+        PipelineTestReportDto? report,
+        Page<PipelineTestCaseDto>? failedCases = null,
+        string? failedCasesUnreadable = null)
     {
         ArgumentNullException.ThrowIfNull(detail);
 
@@ -133,17 +170,15 @@ internal static partial class ResultMapper
             };
         }
 
-        var failing = report.FailedTestCases.GetValueOrDefault() + report.ErrorTestCases.GetValueOrDefault();
+        var failing = FailingTests(report);
         var total = report.TestCases.GetValueOrDefault().ToString(CultureInfo.InvariantCulture);
+        var failedTests = failedCases?.Items.Select(FailedTest).ToList();
 
-        // The report names no tests a client can rely on (D30), so the hint sends the reader to the
-        // log search, which can: a test framework prints the name of every test it fails.
         var hint = failing == 0
             ? $"Every one of the {total} tests in step '{stepName}' passed or was skipped, so it failed "
               + "outside its tests: read its log."
-            : $"{failing.ToString(CultureInfo.InvariantCulture)} of the {total} tests in step '{stepName}' "
-              + "failed or errored. The report does not name them: find them with getPipelineStepLog and a "
-              + "pattern for the test framework's failure line, such as \"FAIL\", \"FAILED\" or \"Tests run:\".";
+            : $"{Count(failing)} of the {total} tests in step '{stepName}' failed or errored. "
+              + FailingTestsHint(failing, failedTests?.Count, failedCases?.TotalSize, failedCasesUnreadable);
 
         return detail with
         {
@@ -155,10 +190,124 @@ internal static partial class ResultMapper
                 Failed = report.FailedTestCases,
                 Errored = report.ErrorTestCases,
                 Skipped = report.SkippedTestCases,
+                FailedTests = failedTests is { Count: > 0 } ? failedTests : null,
             },
             Hint = Append(detail.Hint, hint),
         };
     }
+
+    /// <summary>
+    /// Says how far the failing tests are named: all of them, the first page, the ones Bitbucket
+    /// has read so far, none yet, or none because they could not be read.
+    /// </summary>
+    /// <param name="failing">How many failed or errored, by the report's counts.</param>
+    /// <param name="listed">How many the result names, or <see langword="null"/> when none were read.</param>
+    /// <param name="known">How many Bitbucket lists in all, which grows while it reads the report.</param>
+    /// <param name="unreadable">Why the cases could not be read, when they could not.</param>
+    private static string FailingTestsHint(int failing, int? listed, int? known, string? unreadable)
+    {
+        if (listed is not { } shown)
+        {
+            return unreadable is null
+                ? "Find them with " + FailingTestLogSearch + "."
+                : $"They could not be listed ({unreadable}): find them with " + FailingTestLogSearch
+                  + ", or call getPipeline again.";
+        }
+
+        if (shown == 0)
+        {
+            return "Bitbucket lists none of them yet; it reads them out of the report in the minute or so "
+                + "after the step ends. Call getPipeline again shortly, or find them with "
+                + FailingTestLogSearch + ".";
+        }
+
+        var all = known ?? shown;
+
+        var named = all > shown
+            ? $"failedTests names the first {Count(shown)}, sorted by name, with what the test framework "
+              + "said about each; find the rest with " + FailingTestLogSearch + "."
+            : "failedTests names them, with what the test framework said about each.";
+
+        return all < failing
+            ? named + $" Bitbucket has read only {Count(all)} of the {Count(failing)} out of the report so "
+              + "far, as it does in the minute or so after the step ends: call getPipeline again shortly "
+              + "for the rest."
+            : named;
+    }
+
+    /// <summary>Maps one failing case, cutting what a test framework can make long.</summary>
+    private static PipelineFailedTest FailedTest(PipelineTestCaseDto dto) => new()
+    {
+        Name = dto.Name,
+        ClassName = WholeClassName(dto),
+        Suite = dto.SuiteName,
+        Status = dto.Status,
+        Message = dto.Reason?.Message is { } message ? CutFailureMessage(message) : null,
+        StackTrace = dto.Reason?.StackTrace is { } stackTrace ? CutStackTrace(stackTrace) : null,
+    };
+
+    /// <summary>
+    /// The test's whole JUnit classname, which Bitbucket keeps only between the suite and the name in
+    /// <c>fully_qualified_name</c> (<see cref="PipelineTestCaseDto"/>), or its last segment when that
+    /// name is not built as expected.
+    /// </summary>
+    internal static string? WholeClassName(PipelineTestCaseDto dto)
+    {
+        ArgumentNullException.ThrowIfNull(dto);
+
+        if (dto is { FullyQualifiedName: { } full, SuiteName: { Length: > 0 } suite, Name: { Length: > 0 } name }
+            && full.Length > suite.Length + name.Length + 2
+            && full.StartsWith(suite + ".", StringComparison.Ordinal)
+            && full.EndsWith("." + name, StringComparison.Ordinal))
+        {
+            return full[(suite.Length + 1)..^(name.Length + 1)];
+        }
+
+        return dto.ClassName;
+    }
+
+    /// <summary>A failure's message, cut to <see cref="FailedTestMessageLength"/> with a marker.</summary>
+    internal static string CutFailureMessage(string message)
+    {
+        ArgumentNullException.ThrowIfNull(message);
+
+        if (message.Length <= FailedTestMessageLength)
+        {
+            return message;
+        }
+
+        var head = LogReducer.Slice(message, 0, FailedTestMessageLength);
+
+        return head + string.Create(
+            CultureInfo.InvariantCulture,
+            $"... [cut: the first {head.Length:N0} of {message.Length:N0} characters shown]");
+    }
+
+    /// <summary>
+    /// A failure's stack trace, keeping its first <see cref="FailedTestStackTraceHead"/> and last
+    /// <see cref="FailedTestStackTraceTail"/> characters, with a marker for what lies between.
+    /// </summary>
+    internal static string CutStackTrace(string stackTrace)
+    {
+        ArgumentNullException.ThrowIfNull(stackTrace);
+
+        if (stackTrace.Length <= FailedTestStackTraceHead + FailedTestStackTraceTail)
+        {
+            return stackTrace;
+        }
+
+        var head = LogReducer.Slice(stackTrace, 0, FailedTestStackTraceHead);
+        var tail = LogReducer.Slice(
+            stackTrace, stackTrace.Length - FailedTestStackTraceTail, FailedTestStackTraceTail);
+        var cut = stackTrace.Length - head.Length - tail.Length;
+
+        return head
+            + string.Create(CultureInfo.InvariantCulture, $"\n... [cut: {cut:N0} of {stackTrace.Length:N0} characters] ...\n")
+            + tail;
+    }
+
+    /// <summary>A count, in the invariant culture.</summary>
+    private static string Count(int value) => value.ToString(CultureInfo.InvariantCulture);
 
     /// <summary>
     /// Says, on a run whose failed step's test report could not be read, that there are no counts

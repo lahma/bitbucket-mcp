@@ -744,7 +744,7 @@ internal static class LogReducer
     /// moved inward rather than splitting a surrogate pair: half a character is not text, and the
     /// encoder would write it as an escape.
     /// </summary>
-    private static string Slice(string line, int start, int length)
+    internal static string Slice(string line, int start, int length)
     {
         start = Math.Clamp(start, 0, line.Length);
         var end = Math.Min(line.Length, start + Math.Max(0, length));

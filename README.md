@@ -45,7 +45,7 @@ Bitbucket Data Center is explicitly out of scope.
 | `mergePullRequest` | Merges a pull request into its destination branch, with an optional merge strategy. When Bitbucket merges in the background or through a merge queue it waits up to 25 seconds, reporting progress — up to 30 minutes when the client runs it as an MCP task; a merge still under way comes back `QUEUED`, never as a failure. | write, destructive |
 | `declinePullRequest` | Declines a pull request, closing it without merging. | write, destructive |
 | `listPipelines` | Lists a repository's pipeline runs, newest first, filterable by branch, commit or state — the answer to "is CI green?", and the bridge from a pull request to its builds. | read-only, idempotent |
-| `getPipeline` | Reads one run with its steps: which step failed, its `errorMessage`, and the `stepUuid` to read next. Often the whole answer without touching a log. With `includeTestReport`, also says how many of the failed step's tests passed, failed, errored and were skipped. | read-only, idempotent |
+| `getPipeline` | Reads one run with its steps: which step failed, its `errorMessage`, and the `stepUuid` to read next. Often the whole answer without touching a log. With `includeTestReport`, also says how many of the failed step's tests passed, failed, errored and were skipped, and names the first 20 that failed, with each one's message and stack trace. | read-only, idempotent |
 | `waitForPipeline` | Waits for one run — named, or the newest of a commit just pushed — to finish, and returns it as `getPipeline` does. One call instead of polling: an MCP task the client polls for up to an hour, or an answer within 25 seconds for a client without tasks. | read-only, idempotent |
 | `getPipelineStepLog` | Reads a step's build log — the **end** by default, where a step running under `set -e` reports what broke, or the lines matching `pattern` anywhere in it. Always truncated, always visibly. | read-only, idempotent |
 | `listCodeInsights` | Lists a commit's Code Insights reports and the file-and-line findings behind the failing ones — the one build signal that points at the code rather than at a log. | read-only, idempotent |
@@ -570,10 +570,12 @@ A review, end to end:
     frequently the whole answer ("the step timed out", "the image could not be pulled") without
     reading a log at all. When the failed step runs tests, `getPipeline` with
     `"includeTestReport": true` adds its test report: how many tests passed, failed, errored and
-    were skipped. Pipelines builds that report from the JUnit-style XML a step leaves in
-    `test-results/`, `test-reports/`, `surefire-reports/`, `failsafe-reports/` or `TestResults/`. It
-    names no tests, so when some failed, the log search below finds them. When neither answers the
-    question, the log is next:
+    were skipped, and in `failedTests` the first 20 that failed or errored, sorted by name, each with
+    its class, its message and its stack trace. Pipelines builds that report from the JUnit-style XML
+    a step leaves in `test-results/`, `test-reports/`, `surefire-reports/`, `failsafe-reports/` or
+    `TestResults/`, and lists the failing tests in the minute or so after the step ends; the hint
+    says when some are still missing, and the log search below finds the ones past the first 20.
+    When neither answers the question, the log is next:
 
     ```text
     getPipelineStepLog {

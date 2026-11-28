@@ -237,6 +237,22 @@ internal static class FieldSets
         "values.state.result.name,values.state.result.error.key,values.state.result.error.message,error";
 
     /// <summary>
+    /// <c>GET /pipelines/{id}/steps/{step}/test_reports/test_cases</c> — fills
+    /// <see cref="Models.PipelineTestCaseDto"/>.
+    /// </summary>
+    /// <remarks>
+    /// The endpoint never sends a <c>next</c> link: it pages by <c>page=</c> alone, and the tool
+    /// reads one page. <c>next</c> is named for the rule all the same. So is <c>error</c>, which
+    /// keeps nothing here: this service answers an error as <c>{"code": 400, "message": "HTTP 400
+    /// Bad Request"}</c>, which any <c>fields=</c> list strips to <c>{}</c>, and which says nothing
+    /// a hint could use (verified live on 2026-11-28).
+    /// </remarks>
+    internal const string PipelineTestCases =
+        "next,size," +
+        "values.name,values.class_name,values.suite_name,values.fully_qualified_name," +
+        "values.status,values.reason.message,values.reason.stack_trace,error";
+
+    /// <summary>
     /// <c>GET /commit/{sha}/reports</c> — fills <see cref="Models.CodeInsightsReportDto"/>.
     /// </summary>
     internal const string CodeInsightsReports =

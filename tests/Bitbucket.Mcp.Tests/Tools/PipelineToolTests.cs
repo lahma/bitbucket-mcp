@@ -26,6 +26,10 @@ public sealed class PipelineToolTests
     private const string Workspace = "acme";
     private const string Repository = "widgets";
 
+    /// <summary>The failing tests of the third live run, in the order Bitbucket sorts them by name.</summary>
+    private static readonly string[] FourFailingTests =
+        ["adds numbers handles negatives", "loadsRates", "roundsHalfUp", "totalsMatch"];
+
     [Test]
     public async Task ListingPipelinesFlattensEveryStateShape()
     {
@@ -325,16 +329,18 @@ public sealed class PipelineToolTests
     }
 
     /// <summary>
-    /// A report that counts an erroring test (the live capture of run #1960) gives the counts and
-    /// sends the reader to the log for the name: the report itself names no tests (D30).
+    /// A step whose tests failed costs one more request, for its failing cases. The live capture of
+    /// a run with a failure, an error, a skip and three passes: both failing tests are named, each
+    /// with its whole JUnit classname, which Bitbucket keeps only inside fully_qualified_name.
     /// </summary>
     [Test]
-    public async Task AFailedStepWithFailingTestsGivesTheCountsAndPointsAtTheLogSearch()
+    public async Task FailingTestsAreNamedWithTheirClassMessageAndStackTrace()
     {
         using var handler = new StubHttpMessageHandler();
         handler.EnqueueJson(PipelineFixtures.Pipeline);
         handler.EnqueueJson(PipelineFixtures.StepPage);
-        handler.EnqueueJson(HttpFixtures.Read("http-pipeline-test-report-one-error.json"));
+        handler.EnqueueJson(HttpFixtures.Read("http-pipeline-test-report-two-failing.json"));
+        handler.EnqueueJson(HttpFixtures.Read("http-pipeline-test-cases-two-failing.json"));
 
         using var client = ToolTestHost.CreateClient(handler);
 
@@ -342,20 +348,257 @@ public sealed class PipelineToolTests
             client, ToolTestHost.CreateOptions(), Repository, "8173", Workspace, includeTestReport: true,
             cancellationToken: TestContext.CurrentContext.CancellationToken);
 
-        // One request for the report, and none for test cases.
-        Assert.That(handler.Requests.Count, Is.EqualTo(3));
-        Assert.That(handler.Requests[2].Uri!.AbsolutePath, Does.EndWith("/test_reports"));
+        Assert.That(handler.Requests.Count, Is.EqualTo(4));
+
+        var cases = handler.Requests[3].Uri!;
+        var query = System.Web.HttpUtility.ParseQueryString(cases.Query);
+        Assert.That(
+            cases.AbsolutePath,
+            Does.EndWith(
+                "/pipelines/%7Bc1db2bb8-6168-4675-b85a-e95f450523f9%7D"
+                + "/steps/%7B951411fa-aa47-472c-80ce-4f4f4899d1b3%7D/test_reports/test_cases"));
+        Assert.That(query["fields"], Is.EqualTo(FieldSets.PipelineTestCases));
+        Assert.That(query["pagelen"], Is.EqualTo("20"));
+        Assert.That(query["sort"], Is.EqualTo("name"));
+
+        var report = result.TestReport!;
+        Assert.That(report.Total, Is.EqualTo(6));
+        Assert.That(report.Passed, Is.EqualTo(3));
+        Assert.That(report.Failed, Is.EqualTo(1));
+        Assert.That(report.Errored, Is.EqualTo(1));
+        Assert.That(report.Skipped, Is.EqualTo(1));
+
+        var failed = report.FailedTests!;
+        Assert.That(failed.Count, Is.EqualTo(2));
+
+        Assert.That(failed[0].Name, Is.EqualTo("DividesByZeroThrows"));
+        Assert.That(failed[0].ClassName, Is.EqualTo("Calculator.Tests.ArithmeticTests"));
+        Assert.That(failed[0].Suite, Is.EqualTo("Calculator.Tests"));
+        Assert.That(failed[0].Status, Is.EqualTo("FAILED"));
+        Assert.That(failed[0].Message, Is.EqualTo("Expected: DivideByZeroException\n  But was: no exception"));
+        Assert.That(
+            failed[0].StackTrace,
+            Is.EqualTo("at Calculator.Tests.ArithmeticTests.DividesByZeroThrows() in /src/Calculator.Tests/ArithmeticTests.cs:line 42"));
+
+        Assert.That(failed[1].Name, Is.EqualTo("IssuesMoreThanInStock"));
+        Assert.That(failed[1].ClassName, Is.EqualTo("Inventory.Tests.StockTests"));
+        Assert.That(failed[1].Status, Is.EqualTo("ERROR"));
+
+        Assert.That(result.Hint!, Does.Contain("2 of the 6 tests in step 'Test and Build' failed or errored. failedTests names them"));
+        Assert.That(result.Hint!, Does.Not.Contain("read only"));
+
+        // What the run says on its own is still there.
+        Assert.That(result.Hint!, Does.Contain("The step timed out."));
+    }
+
+    /// <summary>
+    /// The live capture of a report whose suites are not the classes' namespaces, a JUnit 5 trace,
+    /// a Jest failure with no message, an error with no message and a 930-character message.
+    /// </summary>
+    [Test]
+    public async Task FailingTestsKeepWhatEachFrameworkSaidAndCutALongMessage()
+    {
+        using var handler = new StubHttpMessageHandler();
+        handler.EnqueueJson(PipelineFixtures.Pipeline);
+        handler.EnqueueJson(PipelineFixtures.StepPage);
+        handler.EnqueueJson(HttpFixtures.Read("http-pipeline-test-report-four-failing.json"));
+        handler.EnqueueJson(HttpFixtures.Read("http-pipeline-test-cases-four-failing.json"));
+
+        using var client = ToolTestHost.CreateClient(handler);
+
+        var result = await PipelineReadTools.GetPipelineAsync(
+            client, ToolTestHost.CreateOptions(), Repository, "8173", Workspace, includeTestReport: true,
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        var failed = result.TestReport!.FailedTests!;
+        Assert.That(failed.Select(test => test.Name), Is.EqualTo(FourFailingTests));
+
+        // Jest: the describe block is the class, the file is the suite, the output is the trace.
+        Assert.That(failed[0].ClassName, Is.EqualTo("adds numbers"));
+        Assert.That(failed[0].Suite, Is.EqualTo("math.test.js"));
+        Assert.That(failed[0].Message, Is.Null);
+        Assert.That(failed[0].StackTrace, Does.Contain("(/src/math.test.js:9:21)"));
+
+        Assert.That(failed[1].ClassName, Is.EqualTo("com.example.billing.TaxTest"));
+        Assert.That(failed[1].Suite, Is.EqualTo("integration-suite"));
+        Assert.That(failed[1].Status, Is.EqualTo("ERROR"));
+        Assert.That(failed[1].Message, Is.Null);
+        Assert.That(failed[1].StackTrace, Does.StartWith("java.io.FileNotFoundException: rates.csv"));
+
+        // A 559-character trace is kept whole, the test's own frame with it.
+        Assert.That(failed[2].ClassName, Is.EqualTo("com.example.billing.InvoiceTest"));
+        Assert.That(failed[2].StackTrace, Does.Contain("at com.example.billing.InvoiceTest.roundsHalfUp(InvoiceTest.java:31)"));
+        Assert.That(failed[2].StackTrace, Does.Not.Contain("[cut:"));
+
+        Assert.That(failed[3].Message, Does.StartWith("Expected the totals to match. xxx"));
+        Assert.That(failed[3].Message, Does.EndWith("x... [cut: the first 500 of 930 characters shown]"));
+
+        Assert.That(result.Hint!, Does.Contain("4 of the 6 tests in step 'Test and Build' failed or errored. failedTests names them"));
+    }
+
+    /// <summary>
+    /// The live capture of 65 failing tests: the first 20 by name are named, and the hint says the
+    /// log search finds the rest.
+    /// </summary>
+    [Test]
+    public async Task OnlyTheFirstTwentyFailingTestsAreNamed()
+    {
+        using var handler = new StubHttpMessageHandler();
+        handler.EnqueueJson(PipelineFixtures.Pipeline);
+        handler.EnqueueJson(PipelineFixtures.StepPage);
+        handler.EnqueueJson(HttpFixtures.Read("http-pipeline-test-report-sixty-five-failing.json"));
+        handler.EnqueueJson(HttpFixtures.Read("http-pipeline-test-cases-first-twenty.json"));
+
+        using var client = ToolTestHost.CreateClient(handler);
+
+        var result = await PipelineReadTools.GetPipelineAsync(
+            client, ToolTestHost.CreateOptions(), Repository, "8173", Workspace, includeTestReport: true,
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        var failed = result.TestReport!.FailedTests!;
+        Assert.That(failed.Count, Is.EqualTo(20));
+        Assert.That(failed[0].Name, Is.EqualTo("Errors1"));
+        Assert.That(failed[0].ClassName, Is.EqualTo("Bulk.Tests.ManyErrors"));
+
+        Assert.That(result.Hint!, Does.Contain("65 of the 75 tests in step 'Test and Build' failed or errored."));
+        Assert.That(result.Hint!, Does.Contain("failedTests names the first 20, sorted by name"));
+        Assert.That(result.Hint!, Does.Contain("find the rest with getPipelineStepLog"));
+        Assert.That(result.Hint!, Does.Contain("getPipelineStepLog and a pattern"));
+        Assert.That(result.Hint!, Does.Not.Contain("read only"));
+    }
+
+    /// <summary>
+    /// Bitbucket lists a step's failing cases only once it has read them out of the report, in the
+    /// minute or so after the step ends, while the counts already stand. The live capture of that
+    /// moment: three cases of four.
+    /// </summary>
+    [Test]
+    public async Task FailingTestsBitbucketHasNotReadYetAreSaidToBeMissing()
+    {
+        using var handler = new StubHttpMessageHandler();
+        handler.EnqueueJson(PipelineFixtures.Pipeline);
+        handler.EnqueueJson(PipelineFixtures.StepPage);
+        handler.EnqueueJson(HttpFixtures.Read("http-pipeline-test-report-four-failing.json"));
+        handler.EnqueueJson(HttpFixtures.Read("http-pipeline-test-cases-three-of-four.json"));
+
+        using var client = ToolTestHost.CreateClient(handler);
+
+        var result = await PipelineReadTools.GetPipelineAsync(
+            client, ToolTestHost.CreateOptions(), Repository, "8173", Workspace, includeTestReport: true,
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        Assert.That(result.TestReport!.FailedTests!.Count, Is.EqualTo(3));
+        Assert.That(result.Hint!, Does.Contain("failedTests names them"));
+        Assert.That(
+            result.Hint!,
+            Does.Contain("Bitbucket has read only 3 of the 4 out of the report so far")
+                .And.Contain("call getPipeline again shortly for the rest"));
+    }
+
+    /// <summary>
+    /// A report that counts an erroring test while its case list is empty (the live capture of run
+    /// #1960, read anonymously): the counts, and the log search for the names.
+    /// </summary>
+    [Test]
+    public async Task FailingTestsBitbucketListsNoneOfPointAtTheLogSearch()
+    {
+        using var handler = new StubHttpMessageHandler();
+        handler.EnqueueJson(PipelineFixtures.Pipeline);
+        handler.EnqueueJson(PipelineFixtures.StepPage);
+        handler.EnqueueJson(HttpFixtures.Read("http-pipeline-test-report-one-error.json"));
+        handler.EnqueueJson(HttpFixtures.Read("http-pipeline-test-cases-not-listed.json"));
+
+        using var client = ToolTestHost.CreateClient(handler);
+
+        var result = await PipelineReadTools.GetPipelineAsync(
+            client, ToolTestHost.CreateOptions(), Repository, "8173", Workspace, includeTestReport: true,
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        Assert.That(handler.Requests.Count, Is.EqualTo(4));
 
         var report = result.TestReport!;
         Assert.That(report.Total, Is.EqualTo(185));
         Assert.That(report.Passed, Is.EqualTo(184));
-        Assert.That(report.Failed, Is.Zero);
         Assert.That(report.Errored, Is.EqualTo(1));
-        Assert.That(report.Skipped, Is.Zero);
+        Assert.That(report.FailedTests, Is.Null);
 
-        Assert.That(result.Hint!, Does.Contain("1 of the 185 tests in step 'Test and Build' failed or errored"));
-        Assert.That(result.Hint!, Does.Contain("getPipelineStepLog"));
-        Assert.That(result.Hint!, Does.Contain("pattern"));
+        Assert.That(result.Hint!, Does.Contain("1 of the 185 tests in step 'Test and Build' failed or errored."));
+        Assert.That(result.Hint!, Does.Contain("Bitbucket lists none of them yet"));
+        Assert.That(result.Hint!, Does.Contain("getPipelineStepLog and a pattern"));
+    }
+
+    /// <summary>
+    /// The counts are in hand when the case list fails; they stay, and the hint says why there are
+    /// no names (D32).
+    /// </summary>
+    [Test]
+    public async Task FailingTestsThatCannotBeListedLeaveTheCounts()
+    {
+        using var handler = new StubHttpMessageHandler();
+        handler.EnqueueJson(PipelineFixtures.Pipeline);
+        handler.EnqueueJson(PipelineFixtures.StepPage);
+        handler.EnqueueJson(HttpFixtures.Read("http-pipeline-test-report-two-failing.json"));
+        handler.Enqueue(HttpStatusCode.InternalServerError, "{}");
+
+        using var client = ToolTestHost.CreateClient(handler);
+
+        var result = await PipelineReadTools.GetPipelineAsync(
+            client, ToolTestHost.CreateOptions(), Repository, "8173", Workspace, includeTestReport: true,
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        var report = result.TestReport!;
+        Assert.That(report.Failed, Is.EqualTo(1));
+        Assert.That(report.Errored, Is.EqualTo(1));
+        Assert.That(report.FailedTests, Is.Null);
+        Assert.That(
+            result.Hint!,
+            Does.Contain("They could not be listed (Bitbucket answered 500): find them with getPipelineStepLog and a pattern"));
+    }
+
+    /// <summary>A long stack trace keeps its start, where most frameworks name the test, and its end, where pytest does.</summary>
+    [Test]
+    public void ALongStackTraceKeepsItsStartAndItsEnd()
+    {
+        var trace = new string('a', 700) + new string('b', 500) + new string('c', 300);
+
+        var cut = ResultMapper.CutStackTrace(trace);
+
+        Assert.That(cut, Does.StartWith(new string('a', 600) + "\n... [cut: 700 of 1,500 characters] ...\n"));
+        Assert.That(cut, Does.EndWith("\n" + new string('c', 200)));
+        Assert.That(ResultMapper.CutStackTrace(new string('a', 800)), Is.EqualTo(new string('a', 800)));
+    }
+
+    /// <summary>A cut never splits a surrogate pair: half an emoji is not text.</summary>
+    [Test]
+    public void ACutMessageDoesNotSplitACharacter()
+    {
+        var message = new string('a', 499) + "😀" + new string('b', 100);
+
+        var cut = ResultMapper.CutFailureMessage(message);
+
+        Assert.That(cut, Does.StartWith(new string('a', 499) + "... [cut: the first 499 of 601 characters shown]"));
+    }
+
+    /// <summary>
+    /// The whole classname is read out of fully_qualified_name only when that name is the suite,
+    /// the classname and the name joined; otherwise Bitbucket's class_name stands.
+    /// </summary>
+    [TestCase("Suite.Pkg.Class.test", "Suite", "test", "Pkg.Class")]
+    [TestCase("Other.Pkg.Class.test", "Suite", "test", "Class")]
+    [TestCase("Suite.test", "Suite", "test", "Class")]
+    [TestCase(null, "Suite", "test", "Class")]
+    [TestCase("Pkg.Class.test", null, "test", "Class")]
+    public void TheWholeClassNameComesFromTheFullyQualifiedName(string? fullyQualified, string? suite, string name, string expected)
+    {
+        var dto = new Bitbucket.Mcp.Http.Models.PipelineTestCaseDto
+        {
+            FullyQualifiedName = fullyQualified,
+            SuiteName = suite,
+            Name = name,
+            ClassName = "Class",
+        };
+
+        Assert.That(ResultMapper.WholeClassName(dto), Is.EqualTo(expected));
     }
 
     /// <summary>

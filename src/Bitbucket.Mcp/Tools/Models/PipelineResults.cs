@@ -170,8 +170,8 @@ internal sealed record PipelineDetail
 
     /// <summary>
     /// The test report of the failed step, when includeTestReport was set and the step published
-    /// one: how many of its tests passed, failed, errored and were skipped. Absent otherwise; the
-    /// hint says which.
+    /// one: how many of its tests passed, failed, errored and were skipped, and the failing ones by
+    /// name. Absent otherwise; the hint says which.
     /// </summary>
     public PipelineTestReport? TestReport { get; init; }
 
@@ -181,12 +181,8 @@ internal sealed record PipelineDetail
 
 /// <summary>
 /// What Bitbucket read out of the JUnit-style XML a step left behind: how many tests there were,
-/// and how they ended.
+/// how they ended, and which ones failed.
 /// </summary>
-/// <remarks>
-/// Counts only. Bitbucket's report gives no names a client can rely on (D30); the hint says how
-/// to find the failing tests in the step's log instead.
-/// </remarks>
 internal sealed record PipelineTestReport
 {
     /// <summary>The step the report belongs to: the run's failedStepUuid.</summary>
@@ -206,6 +202,42 @@ internal sealed record PipelineTestReport
 
     /// <summary>The ones that were skipped.</summary>
     public int? Skipped { get; init; }
+
+    /// <summary>
+    /// The failed and errored tests, sorted by name: at most the first 20, and only those Bitbucket
+    /// has read out of the report so far, which it does in the minute or so after the step ends.
+    /// The hint says when some are missing. Absent when none failed, or when they could not be
+    /// listed.
+    /// </summary>
+    public IReadOnlyList<PipelineFailedTest>? FailedTests { get; init; }
+}
+
+/// <summary>One test that failed or errored, with what its test framework said about it.</summary>
+internal sealed record PipelineFailedTest
+{
+    /// <summary>The test's name.</summary>
+    public string? Name { get; init; }
+
+    /// <summary>
+    /// The class or group it belongs to, as the report names it: the JUnit classname, such as
+    /// com.example.billing.InvoiceTest, or a describe block's title.
+    /// </summary>
+    public string? ClassName { get; init; }
+
+    /// <summary>The test suite it ran in, often a module, an assembly or a test file.</summary>
+    public string? Suite { get; init; }
+
+    /// <summary>FAILED for an assertion that failed, ERROR for a test that threw before one could decide it.</summary>
+    public string? Status { get; init; }
+
+    /// <summary>The failure's message, absent when the report gave none. A long one is cut, and says so.</summary>
+    public string? Message { get; init; }
+
+    /// <summary>
+    /// The failure's stack trace, or what the test framework printed in its place: usually where
+    /// the file and line are. A long one keeps its start and its end, and says what was cut.
+    /// </summary>
+    public string? StackTrace { get; init; }
 }
 
 /// <summary>The part of a step's log that was read, and an honest account of what was left out.</summary>

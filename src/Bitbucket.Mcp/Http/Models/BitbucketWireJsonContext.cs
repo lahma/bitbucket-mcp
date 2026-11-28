@@ -38,6 +38,7 @@ namespace Bitbucket.Mcp.Http.Models;
 [JsonSerializable(typeof(PageEnvelope<TaskDto>), TypeInfoPropertyName = "TaskPage")]
 [JsonSerializable(typeof(PageEnvelope<PipelineDto>), TypeInfoPropertyName = "PipelinePage")]
 [JsonSerializable(typeof(PageEnvelope<PipelineStepDto>), TypeInfoPropertyName = "PipelineStepPage")]
+[JsonSerializable(typeof(PageEnvelope<PipelineTestCaseDto>), TypeInfoPropertyName = "PipelineTestCasePage")]
 [JsonSerializable(typeof(PageEnvelope<CodeInsightsReportDto>), TypeInfoPropertyName = "CodeInsightsReportPage")]
 [JsonSerializable(typeof(PageEnvelope<CodeInsightsAnnotationDto>), TypeInfoPropertyName = "CodeInsightsAnnotationPage")]
 
@@ -72,6 +73,8 @@ namespace Bitbucket.Mcp.Http.Models;
 [JsonSerializable(typeof(PipelineStepErrorDto))]
 [JsonSerializable(typeof(PipelineImageDto))]
 [JsonSerializable(typeof(PipelineTestReportDto))]
+[JsonSerializable(typeof(PipelineTestCaseDto))]
+[JsonSerializable(typeof(PipelineTestCaseReasonDto))]
 [JsonSerializable(typeof(CodeInsightsReportDto))]
 [JsonSerializable(typeof(CodeInsightsAnnotationDto))]
 [JsonSerializable(typeof(ErrorEnvelopeDto))]
