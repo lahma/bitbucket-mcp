@@ -180,8 +180,37 @@ internal static class ToolErrors
             // errors instead of like a bug ("Unexpected error: ArgumentException: …").
             ArgumentException argument => new McpException(InvalidArgument(argument), argument),
 
+            // The network failed the request after the retries. Nothing in this server failed, so it
+            // reads like the timeout, what happened and what to check, rather than as "Unexpected".
+            _ when FollowUpFailure.IsNetworkFailure(exception) => new McpException(Unreachable(exception), exception),
+
             _ => Unexpected(exception, context),
         };
+    }
+
+    /// <summary>
+    /// A request that got no answer because the network failed it
+    /// (<see cref="FollowUpFailure.IsNetworkFailure"/>). It quotes what the transport said, which for
+    /// a name that did not resolve includes the host, and points at the settings outside this server
+    /// that decide the route: the proxy variables.
+    /// </summary>
+    private static string Unreachable(Exception exception)
+    {
+        var said = exception.Message.Trim();
+
+        // A TLS failure's own message is "see the inner exception"; the inner one says what was wrong.
+        if (exception.InnerException is { Message.Length: > 0 } inner && !said.Contains(inner.Message.Trim(), StringComparison.Ordinal))
+        {
+            said += " " + inner.Message.Trim();
+        }
+
+        return "Bitbucket could not be reached: " + said +
+            "\nNo answer arrived, and a failed connection is already retried, so this is the network between this " +
+            "server and Bitbucket (name resolution, a refused or reset connection, TLS, or a proxy), not an answer " +
+            "from Bitbucket, and nothing in the request needs changing. Calling again later may work." +
+            "\nIf it keeps failing, check that this machine reaches api.bitbucket.org, and bitbucket.org for a " +
+            "sign-in. Requests go through the proxy HTTPS_PROXY names, with NO_PROXY exempting hosts, as the " +
+            "environment this server is launched with sets them.";
     }
 
     /// <summary>

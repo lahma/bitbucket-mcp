@@ -60,6 +60,17 @@ public sealed class FollowUpFailureTests
         Assert.That(FollowUpFailure.Describe(reset), Is.EqualTo("Bitbucket could not be reached"));
     }
 
+    /// <summary>An answer whose body broke while it was arriving got no answer either.</summary>
+    [Test]
+    public void ABodyThatBrokeIsTransient()
+    {
+        var broken = new IOException("The response ended prematurely.");
+
+        Assert.That(FollowUpFailure.IsNetworkFailure(broken), Is.True);
+        Assert.That(FollowUpFailure.IsTransient(broken, CancellationToken.None), Is.True);
+        Assert.That(FollowUpFailure.IsUnreadableExtra(broken, CancellationToken.None), Is.True);
+    }
+
     [Test]
     public void TheCallersCancellationIsNeverAbsorbed()
     {
