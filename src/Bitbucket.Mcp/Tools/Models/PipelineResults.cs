@@ -168,8 +168,44 @@ internal sealed record PipelineDetail
     /// </summary>
     public string? FailedStepUuid { get; init; }
 
+    /// <summary>
+    /// The test report of the failed step, when includeTestReport was set and the step published
+    /// one: how many of its tests passed, failed, errored and were skipped. Absent otherwise; the
+    /// hint says which.
+    /// </summary>
+    public PipelineTestReport? TestReport { get; init; }
+
     /// <summary>What to do next, when there is an obvious next call.</summary>
     public string? Hint { get; init; }
+}
+
+/// <summary>
+/// What Bitbucket read out of the JUnit-style XML a step left behind: how many tests there were,
+/// and how they ended.
+/// </summary>
+/// <remarks>
+/// Counts only. Bitbucket's report gives no names a client can rely on (D30); the hint says how
+/// to find the failing tests in the step's log instead.
+/// </remarks>
+internal sealed record PipelineTestReport
+{
+    /// <summary>The step the report belongs to: the run's failedStepUuid.</summary>
+    public string? StepUuid { get; init; }
+
+    /// <summary>Every test case in the report.</summary>
+    public int? Total { get; init; }
+
+    /// <summary>The ones that passed.</summary>
+    public int? Passed { get; init; }
+
+    /// <summary>The ones whose assertions failed.</summary>
+    public int? Failed { get; init; }
+
+    /// <summary>The ones that threw before an assertion could decide them.</summary>
+    public int? Errored { get; init; }
+
+    /// <summary>The ones that were skipped.</summary>
+    public int? Skipped { get; init; }
 }
 
 /// <summary>The part of a step's log that was read, and an honest account of what was left out.</summary>

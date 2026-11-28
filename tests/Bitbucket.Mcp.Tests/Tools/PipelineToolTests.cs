@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text;
 
+using Bitbucket.Mcp.Tests.Http;
 using Bitbucket.Mcp.Tools;
 
 using ModelContextProtocol;
@@ -183,7 +184,7 @@ public sealed class PipelineToolTests
             Repository,
             "8173",
             Workspace,
-            TestContext.CurrentContext.CancellationToken);
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
 
         Assert.That(handler.Requests.Count, Is.EqualTo(2));
         Assert.That(result.Steps.Count, Is.EqualTo(2));
@@ -216,9 +217,142 @@ public sealed class PipelineToolTests
         using var client = ToolTestHost.CreateClient(handler);
 
         var result = await PipelineReadTools.GetPipelineAsync(
-            client, ToolTestHost.CreateOptions(), Repository, "8173", Workspace, TestContext.CurrentContext.CancellationToken);
+            client, ToolTestHost.CreateOptions(), Repository, "8173", Workspace, cancellationToken: TestContext.CurrentContext.CancellationToken);
 
         Assert.That(result.Hint!, Does.Contain("only the first"));
+    }
+
+    [Test]
+    public async Task WithoutIncludeTestReportNoTestReportIsRead()
+    {
+        using var handler = new StubHttpMessageHandler();
+        handler.EnqueueJson(PipelineFixtures.Pipeline);
+        handler.EnqueueJson(PipelineFixtures.StepPage);
+
+        using var client = ToolTestHost.CreateClient(handler);
+
+        var result = await PipelineReadTools.GetPipelineAsync(
+            client, ToolTestHost.CreateOptions(), Repository, "8173", Workspace,
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        Assert.That(handler.Requests.Count, Is.EqualTo(2));
+        Assert.That(result.TestReport, Is.Null);
+    }
+
+    [Test]
+    public async Task ARunWithNoFailedStepReadsNoTestReport()
+    {
+        using var handler = new StubHttpMessageHandler();
+        handler.EnqueueJson(PipelineFixtures.Pipeline);
+        handler.EnqueueJson(PipelineFixtures.PassingStepPage);
+
+        using var client = ToolTestHost.CreateClient(handler);
+
+        var result = await PipelineReadTools.GetPipelineAsync(
+            client, ToolTestHost.CreateOptions(), Repository, "8173", Workspace, includeTestReport: true,
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        Assert.That(handler.Requests.Count, Is.EqualTo(2));
+        Assert.That(result.TestReport, Is.Null);
+    }
+
+    /// <summary>
+    /// A step that left no JUnit-style XML behind answers <c>404</c> (the live body in the fixture),
+    /// which means "no report" here, not a failed call.
+    /// </summary>
+    [Test]
+    public async Task AFailedStepWithoutATestReportSaysSoInsteadOfFailing()
+    {
+        using var handler = new StubHttpMessageHandler();
+        handler.EnqueueJson(PipelineFixtures.Pipeline);
+        handler.EnqueueJson(PipelineFixtures.StepPage);
+        handler.EnqueueJson(HttpFixtures.Read("http-pipeline-test-report-not-found.json"), HttpStatusCode.NotFound);
+
+        using var client = ToolTestHost.CreateClient(handler);
+
+        var result = await PipelineReadTools.GetPipelineAsync(
+            client, ToolTestHost.CreateOptions(), Repository, "8173", Workspace, includeTestReport: true,
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        Assert.That(handler.Requests.Count, Is.EqualTo(3));
+
+        // Addressed by the run's uuid even though the caller passed its build number.
+        Assert.That(
+            handler.Requests[2].Uri!.AbsolutePath,
+            Does.EndWith(
+                "/pipelines/%7Bc1db2bb8-6168-4675-b85a-e95f450523f9%7D"
+                + "/steps/%7B951411fa-aa47-472c-80ce-4f4f4899d1b3%7D/test_reports"));
+
+        Assert.That(result.TestReport, Is.Null);
+        Assert.That(result.Hint!, Does.Contain("published no test report"));
+
+        // The step's own error and the log follow-up are still there.
+        Assert.That(result.Hint!, Does.Contain("The step timed out."));
+        Assert.That(result.Hint!, Does.Contain("getPipelineStepLog"));
+    }
+
+    /// <summary>
+    /// A step can fail with every test green. The counts say so, and no case list is fetched.
+    /// </summary>
+    [Test]
+    public async Task AFailedStepWhoseTestsAllPassedIsReportedWithoutReadingTheCases()
+    {
+        using var handler = new StubHttpMessageHandler();
+        handler.EnqueueJson(PipelineFixtures.Pipeline);
+        handler.EnqueueJson(PipelineFixtures.StepPage);
+        handler.EnqueueJson(HttpFixtures.Read("http-pipeline-test-report-all-passed.json"));
+
+        using var client = ToolTestHost.CreateClient(handler);
+
+        var result = await PipelineReadTools.GetPipelineAsync(
+            client, ToolTestHost.CreateOptions(), Repository, "8173", Workspace, includeTestReport: true,
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        Assert.That(handler.Requests.Count, Is.EqualTo(3));
+
+        var report = result.TestReport!;
+        Assert.That(report.StepUuid, Is.EqualTo("{951411fa-aa47-472c-80ce-4f4f4899d1b3}"));
+        Assert.That(report.Total, Is.EqualTo(743));
+        Assert.That(report.Passed, Is.EqualTo(741));
+        Assert.That(report.Failed, Is.Zero);
+        Assert.That(report.Errored, Is.Zero);
+        Assert.That(report.Skipped, Is.EqualTo(2));
+
+        Assert.That(result.Hint!, Does.Contain("Every one of the 743 tests"));
+    }
+
+    /// <summary>
+    /// A report that counts an erroring test (the live capture of run #1960) gives the counts and
+    /// sends the reader to the log for the name: the report itself names no tests (D30).
+    /// </summary>
+    [Test]
+    public async Task AFailedStepWithFailingTestsGivesTheCountsAndPointsAtTheLogSearch()
+    {
+        using var handler = new StubHttpMessageHandler();
+        handler.EnqueueJson(PipelineFixtures.Pipeline);
+        handler.EnqueueJson(PipelineFixtures.StepPage);
+        handler.EnqueueJson(HttpFixtures.Read("http-pipeline-test-report-one-error.json"));
+
+        using var client = ToolTestHost.CreateClient(handler);
+
+        var result = await PipelineReadTools.GetPipelineAsync(
+            client, ToolTestHost.CreateOptions(), Repository, "8173", Workspace, includeTestReport: true,
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        // One request for the report, and none for test cases.
+        Assert.That(handler.Requests.Count, Is.EqualTo(3));
+        Assert.That(handler.Requests[2].Uri!.AbsolutePath, Does.EndWith("/test_reports"));
+
+        var report = result.TestReport!;
+        Assert.That(report.Total, Is.EqualTo(185));
+        Assert.That(report.Passed, Is.EqualTo(184));
+        Assert.That(report.Failed, Is.Zero);
+        Assert.That(report.Errored, Is.EqualTo(1));
+        Assert.That(report.Skipped, Is.Zero);
+
+        Assert.That(result.Hint!, Does.Contain("1 of the 185 tests in step 'Test and Build' failed or errored"));
+        Assert.That(result.Hint!, Does.Contain("getPipelineStepLog"));
+        Assert.That(result.Hint!, Does.Contain("pattern"));
     }
 
     [TestCase("8173", "/pipelines/8173")]
@@ -234,7 +368,7 @@ public sealed class PipelineToolTests
         using var client = ToolTestHost.CreateClient(handler);
 
         _ = await PipelineReadTools.GetPipelineAsync(
-            client, ToolTestHost.CreateOptions(), Repository, pipeline, Workspace, TestContext.CurrentContext.CancellationToken);
+            client, ToolTestHost.CreateOptions(), Repository, pipeline, Workspace, cancellationToken: TestContext.CurrentContext.CancellationToken);
 
         Assert.That(handler.Requests[0].Uri!.AbsolutePath, Does.Contain(expectedPath));
     }
@@ -246,7 +380,7 @@ public sealed class PipelineToolTests
         using var client = ToolTestHost.CreateClient(handler);
 
         var exception = await Expect.ThrowsAsync<McpException>(() => PipelineReadTools.GetPipelineAsync(
-            client, ToolTestHost.CreateOptions(), Repository, "main", Workspace, TestContext.CurrentContext.CancellationToken));
+            client, ToolTestHost.CreateOptions(), Repository, "main", Workspace, cancellationToken: TestContext.CurrentContext.CancellationToken));
 
         Assert.That(exception.Message, Does.Contain("listPipelines"));
         Assert.That(handler.Requests, Is.Empty);
@@ -658,6 +792,20 @@ internal static class PipelineFixtures
               "uuid": "{951411fa-aa47-472c-80ce-4f4f4899d1b4}",
               "name": "Deploy",
               "state": { "name": "COMPLETED", "result": { "name": "NOT_RUN" } }
+            }
+          ]
+        }
+        """;
+
+    /// <summary>A step page on which every step succeeded.</summary>
+    internal const string PassingStepPage = """
+        {
+          "size": 1,
+          "values": [
+            {
+              "uuid": "{951411fa-aa47-472c-80ce-4f4f4899d1b3}",
+              "name": "Test and Build",
+              "state": { "name": "COMPLETED", "result": { "name": "SUCCESSFUL" } }
             }
           ]
         }

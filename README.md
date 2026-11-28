@@ -44,7 +44,7 @@ Bitbucket Data Center is explicitly out of scope.
 | `mergePullRequest` | Merges a pull request into its destination branch, with an optional merge strategy. When Bitbucket merges in the background or through a merge queue it waits up to 25 seconds, reporting progress; a merge still under way comes back `QUEUED`, never as a failure. | write, destructive |
 | `declinePullRequest` | Declines a pull request, closing it without merging. | write, destructive |
 | `listPipelines` | Lists a repository's pipeline runs, newest first, filterable by branch, commit or state — the answer to "is CI green?", and the bridge from a pull request to its builds. | read-only, idempotent |
-| `getPipeline` | Reads one run with its steps: which step failed, its `errorMessage`, and the `stepUuid` to read next. Often the whole answer without touching a log. | read-only, idempotent |
+| `getPipeline` | Reads one run with its steps: which step failed, its `errorMessage`, and the `stepUuid` to read next. Often the whole answer without touching a log. With `includeTestReport`, also says how many of the failed step's tests passed, failed, errored and were skipped. | read-only, idempotent |
 | `getPipelineStepLog` | Reads a step's build log — the **end** by default, where a step running under `set -e` reports what broke, or the lines matching `pattern` anywhere in it. Always truncated, always visibly. | read-only, idempotent |
 | `listCodeInsights` | Lists a commit's Code Insights reports and the file-and-line findings behind the failing ones — the one build signal that points at the code rather than at a log. | read-only, idempotent |
 
@@ -533,7 +533,11 @@ A review, end to end:
 
    `getPipeline` returns the run's steps, `failedStepUuid`, and each step's `errorMessage` — which
    is frequently the whole answer ("the step timed out", "the image could not be pulled") without
-   reading a log at all. When it is not, the log is next:
+   reading a log at all. When the failed step runs tests, `"includeTestReport": true` adds its
+   test report: how many tests passed, failed, errored and were skipped. Pipelines builds that
+   report from the JUnit-style XML a step leaves in `test-results/`, `test-reports/`,
+   `surefire-reports/`, `failsafe-reports/` or `TestResults/`. It names no tests, so when some
+   failed, the log search below finds them. When neither answers the question, the log is next:
 
    ```text
    getPipelineStepLog {

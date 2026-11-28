@@ -70,6 +70,7 @@ namespace Bitbucket.Mcp.Http.Models;
 [JsonSerializable(typeof(PipelineStepResultDto))]
 [JsonSerializable(typeof(PipelineStepErrorDto))]
 [JsonSerializable(typeof(PipelineImageDto))]
+[JsonSerializable(typeof(PipelineTestReportDto))]
 [JsonSerializable(typeof(CodeInsightsReportDto))]
 [JsonSerializable(typeof(CodeInsightsAnnotationDto))]
 [JsonSerializable(typeof(ErrorEnvelopeDto))]

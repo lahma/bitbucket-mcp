@@ -113,7 +113,9 @@ internal sealed class PipelineReadTools
         "listPipelines, and read each step's errorMessage BEFORE fetching any log: \"the step timed out\" or " +
         "\"the image could not be pulled\" is frequently the whole answer. The result reports failedStepUuid, " +
         "which is exactly what getPipelineStepLog wants as stepUuid, and commitHash, which listCodeInsights " +
-        "takes as commit. Accepts either identifier as pipeline: a build number like \"42\" or a braced uuid.")]
+        "takes as commit. Pass includeTestReport=true to learn from the failed step's test report whether its " +
+        "tests failed, before reading its log. Accepts either identifier as pipeline: a build number like " +
+        "\"42\" or a braced uuid.")]
     public static async Task<PipelineDetail> GetPipelineAsync(
         BitbucketApiClient client,
         BitbucketMcpOptions options,
@@ -123,6 +125,8 @@ internal sealed class PipelineReadTools
         string pipeline,
         [Description(ParameterDescriptions.Workspace)]
         string? workspace = null,
+        [Description("Also read the failed step's test report — Bitbucket's account of the JUnit-style XML the step left behind — and return how many tests passed, failed, errored and were skipped. Costs one more request, and only when a step failed. Omit to read the run and its steps alone.")]
+        bool? includeTestReport = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(client);
@@ -145,7 +149,21 @@ internal sealed class PipelineReadTools
                     resolvedWorkspace, slug, id, ToolDefaults.MaxPageSize, cursor: null, cancellationToken)
                 .ConfigureAwait(false);
 
-            return ResultMapper.Pipeline(dto, steps.Items, steps.NextCursor is not null, resolvedWorkspace, slug);
+            var detail = ResultMapper.Pipeline(dto, steps.Items, steps.NextCursor is not null, resolvedWorkspace, slug);
+
+            if (includeTestReport != true || detail.FailedStepUuid is not { } failedStep)
+            {
+                return detail;
+            }
+
+            // The report is addressed by the run's uuid rather than by what the caller passed, which
+            // may be a build number: the uuid is the form these endpoints were verified with.
+            var run = dto.Uuid ?? id;
+
+            var report = await client.GetPipelineStepTestReportAsync(resolvedWorkspace, slug, run, failedStep, cancellationToken)
+                .ConfigureAwait(false);
+
+            return ResultMapper.WithTestReport(detail, report);
         }).ConfigureAwait(false);
     }
 

@@ -631,6 +631,43 @@ internal sealed class BitbucketApiClient : IDisposable
     }
 
     /// <summary>
+    /// Reads the test report of one step: how many of its test cases passed, failed, errored or were
+    /// skipped. <see langword="null"/> when the step published no report.
+    /// </summary>
+    /// <remarks>
+    /// A step publishes a report only when it leaves JUnit-style XML where Pipelines looks for it
+    /// (<c>test-results/</c>, <c>test-reports/</c>, <c>surefire-reports/</c> and the like). Without
+    /// one, Bitbucket answers <c>404</c> with the key <c>report-service.test-report.not-found</c>
+    /// (verified live on 2026-11-28). The caller has just read this step from the step list, so a
+    /// <c>404</c> here means "no report", and is answered as such rather than as an error.
+    /// </remarks>
+    internal async Task<PipelineTestReportDto?> GetPipelineStepTestReportAsync(
+        string workspace,
+        string repositorySlug,
+        string pipeline,
+        string stepUuid,
+        CancellationToken cancellationToken = default)
+    {
+        var url = Pipeline(workspace, repositorySlug, pipeline)
+            .Segment("steps")
+            .Segment(stepUuid)
+            .Segment("test_reports")
+            .Build();
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+
+        try
+        {
+            return await SendJsonAsync(request, BitbucketWireJsonContext.Default.PipelineTestReportDto, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (BitbucketApiException ex) when (ex.StatusCode == HttpStatusCode.NotFound)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
     /// Fetches a pipeline step's log and reduces it on the way past, so the whole file is never
     /// held in memory.
     /// </summary>
