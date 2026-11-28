@@ -1,23 +1,3 @@
-# 1.5.1
-
-- A request made after the answer is already in hand no longer throws that answer away.
-  `listCodeInsights` still lists a report whose annotations could not be read, and its hint names
-  the `reportId` that tries them again. `getPipeline` with `includeTestReport` still returns the run
-  when its test report cannot be read, and says why. A look at a queued merge or a running pipeline
-  that Bitbucket fails to answer is skipped, not turned into an error: `mergePullRequest` no longer
-  reports a merge Bitbucket accepted as a failure that invites a second merge. A `401` or `403` still
-  fails the call, and so does a refusal Bitbucket gives about the merge itself.
-- A Bitbucket answer that stops arriving part way now ends at the request timeout, 100 s, or 30 s
-  for the OAuth token endpoint, with the timeout error. Before, the timeout covered only the
-  headers, and such a call waited until the client gave up. A failed request whose body stalls is
-  still reported by its status.
-- A 404 from a pipeline tool names what it looked for, such as "the log of step {…} of pipeline
-  8173 in acme/widgets", and the call that lists what exists. It used to name only the repository
-  and give advice about slugs. The pull-request 404 is unchanged.
-- `getPipelineStepLog`'s search holds at most 1 MiB characters of one line in memory, where a
-  single line of many megabytes, such as an echoed minified bundle, used to be held whole. A longer
-  line is searched in its first 1 MiB only, and the result says so.
-
 # 1.5.0
 
 - The workflow skill now comes with the server. It is served over MCP through the Skills extension,
