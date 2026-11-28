@@ -9,13 +9,12 @@ blocks a merge, merge (merge queues included), decline, and then find the failin
 step and the line of its log that explains it. It includes the gaps in Atlassian's own Bitbucket
 tools (update, decline, request changes, unapprove, diffstat, inline comments, comment edits, thread
 resolution, tasks, build statuses, mergeability, default reviewers, pipeline logs, code insights). It is written in C# on .NET 10 and ships as a Native AOT binary per platform: one
-self-contained executable, about 21 MB on win-x64 (7 MB in the release archive), starting in
+self-contained executable, about 18 MB on win-x64 (6 MB in the release archive), starting in
 roughly ten milliseconds. The point of the project is a supply chain one person can actually audit
-— five direct package references over a transitive closure of eighteen, every one of them from
+— four direct package references over a transitive closure of seventeen, every one of them from
 Microsoft or the official MCP organisation:
-[`ModelContextProtocol`](https://www.nuget.org/packages/ModelContextProtocol) and its Skills
-extension `ModelContextProtocol.Extensions.Skills` (both pinned exactly to 2.4.0),
-`Microsoft.Extensions.DependencyInjection`, `Microsoft.Extensions.Logging.Console` and
+[`ModelContextProtocol`](https://www.nuget.org/packages/ModelContextProtocol) (pinned exactly to
+2.4.0), `Microsoft.Extensions.DependencyInjection`, `Microsoft.Extensions.Logging.Console` and
 `System.Security.Cryptography.ProtectedData`. Tool names follow Atlassian's camelCase verbNoun
 convention, so it sits alongside the official Atlassian MCP server without a naming clash. MIT
 licensed.
@@ -591,7 +590,7 @@ install or an upgrade, downloads the package first, which can take several secon
 installing or upgrading, start that version once yourself before Claude Code does:
 
 ```bash
-dnx bitbucket-mcp@1.4.0 --yes status
+dnx bitbucket-mcp@1.4.0 --yes -- status
 ```
 
 Any command that starts the binary works; `status` also shows which credential the server will
@@ -771,7 +770,7 @@ every silent renewal counts as a use.
 has no **Protocol** row, Claude Code is using the older handshake, which carries no MCP skills. After
 an install or an upgrade, the likely cause is a slow first start while `dnx` downloaded the package,
 and Claude Code can then skip asking again for up to seven days. Run the version once yourself
-(`dnx bitbucket-mcp@1.4.0 --yes status`), set `MCP_PROTOCOL_NEGOTIATION=auto` in the environment
+(`dnx bitbucket-mcp@1.4.0 --yes -- status`), set `MCP_PROTOCOL_NEGOTIATION=auto` in the environment
 Claude Code starts in so that it asks again sooner, and select **Reconnect**. If the row is there
 and the skill still is not, check that your setup is one
 [where Claude Code has MCP skills](https://code.claude.com/docs/en/mcp#requirements-for-skills-from-mcp-servers),
@@ -821,8 +820,8 @@ stderr; MCP clients usually surface it in a server log pane.
   `api.bitbucket.org`. A redirect anywhere else is still followed, but as an anonymous request. The
   header is never set on the `HttpClient` itself, so nothing can leak by default.
 
-- **The supply chain is five direct package references**, resolving to a transitive closure of
-  eighteen — every one of them from Microsoft or the official MCP organisation. All of it is
+- **The supply chain is four direct package references**, resolving to a transitive closure of
+  seventeen — every one of them from Microsoft or the official MCP organisation. All of it is
   centrally pinned in `Directory.Packages.props` with transitive pinning on, and the MCP SDK is
   pinned to an exact version. Adding one requires a recorded decision in
   [AGENTS.md](AGENTS.md). Builds are deterministic and SourceLink-enabled, so a release binary can

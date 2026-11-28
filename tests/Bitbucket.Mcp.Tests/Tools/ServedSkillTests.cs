@@ -1,7 +1,9 @@
 using System.Text;
+using System.Text.Json.Nodes;
 
 using Bitbucket.Mcp.Tools;
 
+using ModelContextProtocol;
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Extensions.Skills;
 using ModelContextProtocol.Protocol;
@@ -105,6 +107,32 @@ public class ServedSkillTests
         Assert.That(capabilities.Resources, Is.Null);
         Assert.That(capabilities.Tools, Is.Not.Null);
         Assert.That(await server.Client.ListToolsAsync(cancellationToken: CancellationToken), Has.Count.EqualTo(ToolTestHost.Tools.Count));
+    }
+
+    /// <summary>
+    /// A host re-parses SKILL.md and compares its frontmatter with the entry's, field for field. The
+    /// server's reader handles only what the file uses, so it is held to the Skills package's own.
+    /// </summary>
+    [Test]
+    public void TheServedFrontmatterIsTheOneTheSkillsPackageReads()
+    {
+        var bytes = File.ReadAllBytes(AgentSkillTests.SkillFile());
+        var package = McpServerSkillPackage.Create([new McpServerSkillFile { Path = "SKILL.md", Content = bytes }]);
+
+        Assert.That(JsonNode.DeepEquals(ServedSkill.ReadFrontmatter(Encoding.UTF8.GetString(bytes)), Expect.NotNull(package.Skill.ProtocolSkill).Frontmatter), Is.True);
+    }
+
+    [Test]
+    public async Task AnUnknownSkillOrFileIsInvalidParams()
+    {
+        using var handler = new StubHttpMessageHandler();
+        await using var server = await StartAsync(handler, serveSkills: true);
+
+        var read = await Expect.CatchAsync<McpProtocolException>(async () => await server.Client.ReadResourceAsync("skill://other/SKILL.md", cancellationToken: CancellationToken));
+        var get = await Expect.CatchAsync<McpProtocolException>(async () => await server.Client.GetSkillAsync("skill://other/SKILL.md", cancellationToken: CancellationToken));
+
+        Assert.That(read.ErrorCode, Is.EqualTo(McpErrorCode.InvalidParams));
+        Assert.That(get.ErrorCode, Is.EqualTo(McpErrorCode.InvalidParams));
     }
 
     private static CancellationToken CancellationToken => TestContext.CurrentContext.CancellationToken;
