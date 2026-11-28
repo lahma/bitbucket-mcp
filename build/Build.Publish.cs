@@ -95,6 +95,13 @@ partial class Build
 
     static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(30);
 
+    /// <summary>
+    /// How old the nuget.org key may be when the pointer is pushed. A key lives 15-60 minutes, and the
+    /// wait for a runtime package nuget.org did not take with a success can last 45, so a key older
+    /// than this is replaced first; claude-roslyn-lsp chose the same ten minutes.
+    /// </summary>
+    static readonly TimeSpan ApiKeyReuseLimit = TimeSpan.FromMinutes(10);
+
     /// <summary>The workflow whose legs build the RID packages.</summary>
     const string ReleaseWorkflowFile = "release.yml";
 
@@ -304,6 +311,7 @@ partial class Build
             // Minted here rather than in an earlier target or job: the key lives 15-60 minutes and
             // one OIDC token mints exactly one key.
             var apiKey = GetTrustedPublishingApiKey();
+            var minted = DateTimeOffset.UtcNow;
 
             using var client = new HttpClient();
             client.DefaultRequestHeaders.UserAgent.ParseAdd(BuildUserAgent);
@@ -313,6 +321,14 @@ partial class Build
             // therefore goes first, the pointer only once all of them are on nuget.org, and the first
             // failure stops the push.
             var notPushed = PushPackages(client, runtimes, apiKey);
+
+            if (DateTimeOffset.UtcNow - minted > ApiKeyReuseLimit)
+            {
+                Log.Information("The nuget.org API key is older than {Limit} minutes; minting a fresh one for the pointer",
+                    ApiKeyReuseLimit.TotalMinutes);
+                apiKey = GetTrustedPublishingApiKey();
+            }
+
             notPushed.AddRange(PushPackages(client, [null], apiKey));
 
             ReportSummary(_ => _
