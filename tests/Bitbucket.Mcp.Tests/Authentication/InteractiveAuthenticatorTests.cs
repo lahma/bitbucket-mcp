@@ -5,8 +5,7 @@ using System.Net.Sockets;
 using Bitbucket.Mcp.Authentication;
 using Bitbucket.Mcp.Configuration;
 
-using Microsoft.Extensions.Logging;
-
+using ModelContextProtocol;
 
 namespace Bitbucket.Mcp.Tests.Authentication;
 
@@ -176,6 +175,104 @@ public sealed class InteractiveAuthenticatorTests
     }
 
     /// <summary>
+    /// A client that can show a URL is handed the authorization URL instead of the server opening a
+    /// browser itself, so the user sees one prompt rather than two — and the flow still completes
+    /// through the loopback listener, which the client's browser is redirected to like any other.
+    /// </summary>
+    [Test]
+    public async Task AClientThatShowsUrlsIsOfferedTheLinkAndNoBrowserIsLaunched()
+    {
+        var options = OptionsWithScratchPort();
+        var browser = FakeBrowser.GrantingCode("client-code", TestContext.CurrentContext.CancellationToken);
+        var client = new FakeUrlElicitor(UrlElicitationAnswer.Accepted, browser);
+
+        var authenticator = new InteractiveAuthenticator(
+            options,
+            AuthTestSupport.Loggers,
+            (_, _) => throw new InvalidOperationException("The server must not open a browser when the client shows the link."),
+            () => client);
+
+        var result = await authenticator.AuthorizeAsync(AuthTestSupport.ConsumerKey, TestContext.CurrentContext.CancellationToken);
+
+        Assert.That(result.Code, Is.EqualTo("client-code"));
+        Assert.That(result.RedirectUri, Is.EqualTo(InteractiveAuthenticator.BuildRedirectUri(options)));
+
+        var url = client.ElicitedUrl;
+
+        Assert.That(url, Does.StartWith("https://bitbucket.org/site/oauth2/authorize?"));
+        Assert.That(AuthTestSupport.QueryValue(url!, "client_id"), Is.EqualTo(AuthTestSupport.ConsumerKey));
+        Assert.That(AuthTestSupport.QueryValue(url!, "redirect_uri"), Is.EqualTo(InteractiveAuthenticator.BuildRedirectUri(options)));
+
+        // The id correlates the prompt with its completion; it is not the CSRF state, which stays
+        // a value only the authorization URL carries.
+        Assert.That(client.ElicitationId, Is.Not.Null.And.Not.Empty);
+        Assert.That(client.ElicitationId, Is.Not.EqualTo(AuthTestSupport.QueryValue(url!, "state")));
+
+        // The client renders the message beside the link: it says what the link is and where the
+        // browser comes back to — and, as the elicitation spec requires, carries no URL of its own.
+        Assert.That(client.Message, Does.Contain("Bitbucket"));
+        Assert.That(client.Message, Does.Contain(options.OAuthCallbackPort.ToString(CultureInfo.InvariantCulture)));
+        Assert.That(client.Message, Does.Not.Contain("://"));
+
+        // The callback arrived, so the client is told the out-of-band step is over.
+        Assert.That(client.Completed, Is.EqualTo(new[] { client.ElicitationId }));
+
+        await browser.Callback;
+    }
+
+    /// <summary>
+    /// The user said no when the client offered the link. Nothing waits out the timeout for a
+    /// callback that will not come, and nothing opens a browser behind the user's back: the sign-in
+    /// ends at once, with a reason of its own.
+    /// </summary>
+    [TestCase(nameof(UrlElicitationAnswer.Declined))]
+    [TestCase(nameof(UrlElicitationAnswer.Cancelled))]
+    public async Task ALinkTheUserTurnsDownEndsTheSignInWithoutABrowser(string answer)
+    {
+        var options = OptionsWithScratchPort();
+        var client = new FakeUrlElicitor(Enum.Parse<UrlElicitationAnswer>(answer), browser: null);
+
+        var authenticator = new InteractiveAuthenticator(
+            options,
+            AuthTestSupport.Loggers,
+            (_, _) => throw new InvalidOperationException("A declined link must not open a browser."),
+            () => client);
+
+        var failure = await Expect.ThrowsAsync<AuthenticationRequiredException>(async () => await authenticator.AuthorizeAsync(AuthTestSupport.ConsumerKey, TestContext.CurrentContext.CancellationToken));
+
+        Assert.That(failure.Reason, Is.EqualTo(AuthenticationRequiredReason.SignInDeclined));
+
+        // The listener is gone and its state is spent, so the URL would lead nowhere.
+        Assert.That(failure.AuthorizeUrl, Is.Null);
+        Assert.That(client.Completed, Is.Empty);
+    }
+
+    /// <summary>
+    /// A client that declared URL mode but then fails the request is not the end of the sign-in:
+    /// the server falls back to opening the browser itself, exactly as for a client without it.
+    /// </summary>
+    [Test]
+    public async Task AClientThatFailsToShowTheLinkFallsBackToTheBrowser()
+    {
+        var options = OptionsWithScratchPort();
+        var browser = FakeBrowser.GrantingCode("browser-code", TestContext.CurrentContext.CancellationToken);
+        var client = new FakeUrlElicitor(UrlElicitationAnswer.Accepted, browser: null)
+        {
+            Failure = new McpException("Method not found"),
+        };
+
+        var authenticator = new InteractiveAuthenticator(options, AuthTestSupport.Loggers, browser.Open, () => client);
+
+        var result = await authenticator.AuthorizeAsync(AuthTestSupport.ConsumerKey, TestContext.CurrentContext.CancellationToken);
+
+        Assert.That(result.Code, Is.EqualTo("browser-code"));
+        Assert.That(browser.OpenedUrl, Is.EqualTo(client.ElicitedUrl));
+        Assert.That(client.Completed, Is.Empty);
+
+        await browser.Callback;
+    }
+
+    /// <summary>
     /// Availability is answered from configuration alone — no port probe, no display check, no
     /// search for a browser binary — because it is consulted on the error path and by <c>status</c>.
     /// </summary>
@@ -213,43 +310,49 @@ public sealed class InteractiveAuthenticatorTests
     };
 
     /// <summary>
-    /// Stands in for the browser: records the authorization URL it was handed and then issues the
-    /// redirect to the loopback listener, on a background task so that the flow can reach its wait.
+    /// Stands in for an MCP client that declared URL-mode elicitation: records what it was asked to
+    /// show, answers as the user would, and on <see cref="UrlElicitationAnswer.Accepted"/> opens the
+    /// link in <c>browser</c>, the way a client does once the user consents.
     /// </summary>
-    private sealed class FakeBrowser
+    private sealed class FakeUrlElicitor(UrlElicitationAnswer answer, FakeBrowser? browser) : IUrlElicitor
     {
-        private readonly Func<string, string> _callbackQuery;
-        private readonly CancellationToken _cancellationToken;
-        private readonly bool _opened;
+        private readonly List<string> _completed = [];
 
-        internal FakeBrowser(Func<string, string> callbackQuery, CancellationToken cancellationToken, bool opened = true)
+        /// <summary>Thrown from <see cref="ElicitAsync"/> after recording the request, when set.</summary>
+        internal Exception? Failure { get; init; }
+
+        internal string? ElicitationId { get; private set; }
+
+        internal string? ElicitedUrl { get; private set; }
+
+        internal string? Message { get; private set; }
+
+        /// <summary>The elicitation ids the server reported complete, in order.</summary>
+        internal IReadOnlyList<string> Completed => _completed;
+
+        public ValueTask<UrlElicitationAnswer> ElicitAsync(string elicitationId, string url, string message, CancellationToken cancellationToken)
         {
-            _callbackQuery = callbackQuery;
-            _cancellationToken = cancellationToken;
-            _opened = opened;
+            ElicitationId = elicitationId;
+            ElicitedUrl = url;
+            Message = message;
+
+            if (Failure is { } failure)
+            {
+                throw failure;
+            }
+
+            if (answer is UrlElicitationAnswer.Accepted)
+            {
+                browser?.Follow(url);
+            }
+
+            return ValueTask.FromResult(answer);
         }
 
-        /// <summary>The URL the authenticator asked to open.</summary>
-        internal string? OpenedUrl { get; private set; }
-
-        /// <summary>The redirect the fake browser issued, to be awaited before the test ends.</summary>
-        internal Task Callback { get; private set; } = Task.CompletedTask;
-
-        internal bool Open(string url, ILogger logger)
+        public ValueTask CompleteAsync(string elicitationId, CancellationToken cancellationToken)
         {
-            ArgumentNullException.ThrowIfNull(logger);
-
-            OpenedUrl = url;
-
-            var redirectUri = AuthTestSupport.QueryValue(url, "redirect_uri");
-            var query = _callbackQuery(AuthTestSupport.QueryValue(url, "state"));
-            var cancellationToken = _cancellationToken;
-
-            Callback = Task.Run(
-                async () => await AuthTestSupport.GetAsync($"{redirectUri}?{query}", cancellationToken),
-                cancellationToken);
-
-            return _opened;
+            _completed.Add(elicitationId);
+            return ValueTask.CompletedTask;
         }
     }
 }

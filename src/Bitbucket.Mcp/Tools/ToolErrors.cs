@@ -110,10 +110,10 @@ internal static class ToolErrors
     /// Runs a tool body, converting anything it throws into an <see cref="McpException"/>.
     /// </summary>
     /// <remarks>
-    /// <see cref="OperationCanceledException"/> is rethrown untouched: the client cancelled, and
-    /// the SDK's cancellation path — not an error result — is the correct answer. An
-    /// <see cref="McpException"/> from argument validation is already the finished product and
-    /// passes through unchanged.
+    /// <see cref="OperationCanceledException"/> is rethrown untouched when the client cancelled:
+    /// the SDK's cancellation path — not an error result — is the correct answer. A timeout is the
+    /// other kind, and becomes the timeout error. An <see cref="McpException"/> from argument
+    /// validation is already the finished product and passes through unchanged.
     /// </remarks>
     internal static async Task<T> ExecuteAsync<T>(ToolCallContext context, Func<Task<T>> operation)
     {
@@ -124,7 +124,7 @@ internal static class ToolErrors
             return await operation().ConfigureAwait(false);
         }
         catch (OperationCanceledException cancellation)
-            when (cancellation.CancellationToken.IsCancellationRequested)
+            when (cancellation.CancellationToken.IsCancellationRequested && cancellation.InnerException is not TimeoutException)
         {
             // A genuine cancellation: the client asked, and the SDK's cancellation path — not an
             // error result — is the right answer.
@@ -132,9 +132,11 @@ internal static class ToolErrors
         }
         catch (OperationCanceledException timeout)
         {
-            // HttpClient reports its own RequestTimeout as a TaskCanceledException with nobody's
-            // token cancelled. Rethrowing that as cancellation tells the caller they cancelled a
-            // call they were waiting on, which is both wrong and unactionable.
+            // A timeout — RequestTimeoutHandler's, or an HttpClient's own, such as the token
+            // endpoint's. Both wrap a TimeoutException, which is the one reliable mark: HttpClient
+            // stamps its timeout with its own, cancelled, token, so the token alone reads as a
+            // cancellation. Rethrowing it as one tells the caller they cancelled a call they were
+            // waiting on, which is both wrong and unactionable.
             throw new McpException(Timeout(context), timeout);
         }
         catch (McpException)
@@ -242,6 +244,11 @@ internal static class ToolErrors
         AuthenticationRequiredReason.InteractiveFailed =>
             "The Bitbucket sign-in did not complete — the browser callback never arrived, or it failed " +
             "verification.",
+
+        AuthenticationRequiredReason.SignInDeclined =>
+            "The Bitbucket sign-in was declined: the MCP client offered the sign-in link and it was turned " +
+            "down or dismissed, so this call did not reach Bitbucket. Ask the user before calling again — " +
+            "every call that needs a sign-in offers the link again.",
 
         _ => "Bitbucket authentication is required.",
     };

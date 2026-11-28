@@ -125,7 +125,7 @@ internal static class McpServerSetup
     }
 
     /// <summary>
-    /// Registers the tool surface and the guard in front of it: what every transport serves.
+    /// Registers the tool surface and the two filters in front of it: what every transport serves.
     /// </summary>
     /// <remarks>
     /// One <c>WithTools&lt;T&gt;(jsonOptions)</c> per tool class — never <c>WithToolsFromAssembly</c>
@@ -138,7 +138,21 @@ internal static class McpServerSetup
             .WithTools<PullRequestReadTools>(jsonOptions)
             .WithTools<PullRequestWriteTools>(jsonOptions)
             .WithTools<PipelineReadTools>(jsonOptions)
-            .WithRequestFilters(static filters => filters.AddCallToolFilter(RefuseUnknownArguments));
+            .WithRequestFilters(static filters =>
+            {
+                filters.AddCallToolFilter(RefuseUnknownArguments);
+                filters.AddCallToolFilter(ExposeTheCallsClient);
+            });
+
+    /// <summary>
+    /// Runs each call with its request-scoped server visible to the code below the tool, so that a
+    /// sign-in the call starts can show its link in the call's own client (D29,
+    /// <see cref="ClientUrlElicitor"/>).
+    /// </summary>
+    private static McpRequestHandler<CallToolRequestParams, CallToolResult> ExposeTheCallsClient(
+        McpRequestHandler<CallToolRequestParams, CallToolResult> next) =>
+        (context, cancellationToken) =>
+            ClientUrlElicitor.RunInToolCallAsync(context.Server, () => next(context, cancellationToken));
 
     /// <summary>
     /// Answers a call that names an argument its tool does not take with a tool error saying which,

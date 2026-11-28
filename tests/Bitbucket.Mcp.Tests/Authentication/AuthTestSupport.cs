@@ -478,3 +478,64 @@ internal sealed class StubInteractiveAuthenticator : IInteractiveAuthenticator
         return new InteractiveAuthorizationResult(Code, RedirectUri);
     }
 }
+
+/// <summary>
+/// Stands in for the browser: records the authorization URL it was handed and then issues the
+/// redirect to the loopback listener, on a background task so that the flow can reach its wait.
+/// </summary>
+/// <remarks>
+/// It is handed the URL either by the server itself (<see cref="Open"/>, the
+/// <c>openBrowser</c> seam) or by an MCP client that was asked to show it (<see cref="Follow"/>), and
+/// does the same thing in both cases — which is the point: the user's browser cannot tell who
+/// opened it.
+/// </remarks>
+internal sealed class FakeBrowser
+{
+    private readonly Func<string, string> _callbackQuery;
+    private readonly CancellationToken _cancellationToken;
+    private readonly bool _opened;
+
+    /// <param name="callbackQuery">The query string the redirect carries, given the request's <c>state</c>.</param>
+    /// <param name="cancellationToken">Bounds the redirect request.</param>
+    /// <param name="opened">What <see cref="Open"/> reports: whether a browser could be launched.</param>
+    internal FakeBrowser(Func<string, string> callbackQuery, CancellationToken cancellationToken, bool opened = true)
+    {
+        _callbackQuery = callbackQuery;
+        _cancellationToken = cancellationToken;
+        _opened = opened;
+    }
+
+    /// <summary>A browser that answers with an authorization code, the way Bitbucket does after consent.</summary>
+    internal static FakeBrowser GrantingCode(string code, CancellationToken cancellationToken) =>
+        new(state => $"code={code}&state={state}", cancellationToken);
+
+    /// <summary>The URL the authenticator asked to open, or <see langword="null"/> if it never did.</summary>
+    internal string? OpenedUrl { get; private set; }
+
+    /// <summary>The redirect the fake browser issued, to be awaited before the test ends.</summary>
+    internal Task Callback { get; private set; } = Task.CompletedTask;
+
+    /// <summary>The <c>openBrowser</c> seam of <see cref="InteractiveAuthenticator"/>.</summary>
+    internal bool Open(string url, ILogger logger)
+    {
+        ArgumentNullException.ThrowIfNull(logger);
+
+        Follow(url);
+
+        return _opened;
+    }
+
+    /// <summary>Opens <paramref name="url"/> and lets Bitbucket's redirect land on the callback.</summary>
+    internal void Follow(string url)
+    {
+        OpenedUrl = url;
+
+        var redirectUri = AuthTestSupport.QueryValue(url, "redirect_uri");
+        var query = _callbackQuery(AuthTestSupport.QueryValue(url, "state"));
+        var cancellationToken = _cancellationToken;
+
+        Callback = Task.Run(
+            async () => await AuthTestSupport.GetAsync($"{redirectUri}?{query}", cancellationToken),
+            cancellationToken);
+    }
+}

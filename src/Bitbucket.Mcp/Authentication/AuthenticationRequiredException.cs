@@ -25,6 +25,12 @@ internal enum AuthenticationRequiredReason
     /// server, or a callback that never arrived.
     /// </summary>
     InteractiveFailed,
+
+    /// <summary>
+    /// The MCP client offered the sign-in link (URL-mode elicitation) and the user declined or
+    /// dismissed it.
+    /// </summary>
+    SignInDeclined,
 }
 
 /// <summary>
@@ -73,6 +79,7 @@ internal sealed class AuthenticationRequiredException : Exception
         AuthenticationRequiredReason.BrowserUnavailable => "An interactive sign-in is required but no browser could be opened.",
         AuthenticationRequiredReason.InteractiveTimeout => "The interactive sign-in timed out.",
         AuthenticationRequiredReason.InteractiveFailed => "The interactive sign-in did not complete.",
+        AuthenticationRequiredReason.SignInDeclined => "The sign-in link was declined in the MCP client.",
         _ => "Authentication is required.",
     };
 }

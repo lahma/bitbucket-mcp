@@ -20,10 +20,11 @@ namespace Bitbucket.Mcp.Http;
 /// </summary>
 /// <remarks>
 /// <para>
-/// The chain is <see cref="AuthenticationHandler"/> → <see cref="RetryHandler"/> →
-/// <see cref="SocketsHttpHandler"/>, built here rather than by DI so that the ordering — which is
-/// load-bearing for the 401 refresh and for redirect following, both of which happen in the
-/// outermost handler — is visible in one place.
+/// The chain is <see cref="AuthenticationHandler"/> → <see cref="RequestTimeoutHandler"/> →
+/// <see cref="RetryHandler"/> → <see cref="SocketsHttpHandler"/>, built here rather than by DI so
+/// that the ordering is visible in one place. It is load-bearing twice over: the 401 refresh and
+/// redirect following happen in the outermost handler, and the request timeout sits below it, so
+/// that it bounds Bitbucket and not a sign-in the credential is waiting on (D29).
 /// </para>
 /// <para>
 /// Every response is deserialised straight from the response stream through
@@ -48,8 +49,9 @@ internal sealed class BitbucketApiClient : IDisposable
     internal static readonly Uri DefaultBaseAddress = new("https://api.bitbucket.org/2.0/");
 
     /// <summary>
-    /// Whole-request timeout. Generous because a large diffstat behind a redirect is genuinely slow;
-    /// the connect phase is bounded far more tightly by the transport.
+    /// What one exchange with Bitbucket may take, retries included (<see cref="RequestTimeoutHandler"/>).
+    /// Generous because a large diffstat is genuinely slow; the connect phase is bounded far more
+    /// tightly by the transport.
     /// </summary>
     private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(100);
 
@@ -110,12 +112,14 @@ internal sealed class BitbucketApiClient : IDisposable
     /// still use <c>https://api.bitbucket.org/2.0/…</c> in their <c>next</c> links.
     /// </param>
     /// <param name="timeProvider">Clock and delay source for <see cref="RetryHandler"/>.</param>
+    /// <param name="requestTimeout">Overrides <see cref="RequestTimeout"/>.</param>
     internal BitbucketApiClient(
         ICredentialProvider credentialProvider,
         ILoggerFactory loggerFactory,
         HttpMessageHandler transport,
         Uri? baseAddress = null,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        TimeSpan? requestTimeout = null)
     {
         ArgumentNullException.ThrowIfNull(credentialProvider);
         ArgumentNullException.ThrowIfNull(loggerFactory);
@@ -129,15 +133,23 @@ internal sealed class BitbucketApiClient : IDisposable
             InnerHandler = transport,
         };
 
-        var authentication = new AuthenticationHandler(credentialProvider, loggerFactory.CreateLogger<AuthenticationHandler>())
+        var timeout = new RequestTimeoutHandler(requestTimeout ?? RequestTimeout)
         {
             InnerHandler = retry,
+        };
+
+        var authentication = new AuthenticationHandler(credentialProvider, loggerFactory.CreateLogger<AuthenticationHandler>())
+        {
+            InnerHandler = timeout,
         };
 
         _httpClient = new HttpClient(authentication, disposeHandler: true)
         {
             BaseAddress = baseAddress ?? DefaultBaseAddress,
-            Timeout = RequestTimeout,
+
+            // Infinite, because this one would also bound AuthenticationHandler, and with it a
+            // sign-in the user is still working through. RequestTimeoutHandler bounds Bitbucket.
+            Timeout = Timeout.InfiniteTimeSpan,
         };
 
         _httpClient.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
