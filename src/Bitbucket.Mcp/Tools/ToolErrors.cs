@@ -169,6 +169,8 @@ internal static class ToolErrors
 
             BitbucketApiException api => new McpException(Api(api, context), api),
 
+            UnknownCommitException unknown => new McpException(UnknownCommit(unknown, context), unknown),
+
             InvalidCursorException cursor => new McpException(
                 "Invalid cursor. Omit cursor to start from the first page and pass nextCursor back verbatim.",
                 cursor),
@@ -445,6 +447,25 @@ internal static class ToolErrors
             .Append("different pull request (or none).")
             .Append("\nBitbucket also answers 404 — not 403 — for a private repository the credential cannot ")
             .Append("see, so check the token's access if the slugs are right.");
+
+        return message.ToString();
+    }
+
+    /// <summary>
+    /// A commit filter that names no commit of the repository. The repository was read, so the
+    /// slugs are right, and the advice is about the hash.
+    /// </summary>
+    private static string UnknownCommit(UnknownCommitException exception, ToolCallContext context)
+    {
+        var message = new StringBuilder()
+            .Append("Commit ").Append(exception.Commit).Append(" is not in ").Append(Repository(context))
+            .Append(" (404 Not Found).");
+
+        Append(message, Detail(exception.Answer));
+
+        message
+            .Append("\nThe hash may be mistyped, or name a commit of another repository, such as the fork a pull ")
+            .Append("request comes from. targetBranch finds a branch's runs by its name instead.");
 
         return message.ToString();
     }
