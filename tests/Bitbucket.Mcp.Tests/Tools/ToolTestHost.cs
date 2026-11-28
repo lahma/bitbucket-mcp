@@ -443,7 +443,7 @@ internal static class ToolFixtures
 /// <remarks>
 /// What a test sees here is what a client receives: the arguments pass the server's filters, and
 /// the result is the SDK's <see cref="CallToolResult"/>, text block and all — the one place a test
-/// can measure the text a model actually reads.
+/// can measure the text that most clients hand the model.
 /// </remarks>
 internal sealed class InMemoryServer : IAsyncDisposable
 {

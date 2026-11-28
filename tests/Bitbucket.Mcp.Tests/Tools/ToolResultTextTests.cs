@@ -11,15 +11,22 @@ using ModelContextProtocol.Protocol;
 namespace Bitbucket.Mcp.Tests.Tools;
 
 /// <summary>
-/// The text block a client hands the model, measured where the model reads it: through a real
+/// The text block of a tool result, measured as a client receives it: through a real
 /// <c>McpClient</c>, over the server's own registration (D27).
 /// </summary>
 /// <remarks>
-/// A structured tool result reaches the model as the JSON of the result inside one text block, so
-/// two things decide what a call costs: how that JSON is escaped, and how long it is. Claude Code
-/// moves a text result over 50,000 characters into a file and hands the model a path instead
-/// (code.claude.com/docs/en/mcp, "MCP output limits and warnings"), and for this server that file
-/// is a single line of JSON.
+/// <para>
+/// A structured result carries its JSON twice: as <c>structuredContent</c>, and as the text of one
+/// content block. Codex, Cursor, Gemini CLI, VS Code and most other clients hand the model the text
+/// block, so for them its escaping decides what a call costs. Claude Code hands the model the
+/// <c>structuredContent</c> instead, which the escaping of the text block does not touch.
+/// </para>
+/// <para>
+/// Size matters in Claude Code too: it moves a result over 50,000 characters into a file and hands
+/// the model a path instead (code.claude.com/docs/en/mcp, "MCP output limits and warnings"). The
+/// serialized <c>structuredContent</c> is about the size of the relaxed text block, so the text
+/// block is the measure of that limit as well.
+/// </para>
 /// </remarks>
 public sealed class ToolResultTextTests
 {
