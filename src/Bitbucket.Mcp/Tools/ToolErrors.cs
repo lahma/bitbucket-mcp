@@ -21,14 +21,22 @@ namespace Bitbucket.Mcp.Tools;
 /// <param name="Repository">The repository slug.</param>
 /// <param name="PullRequestId">The pull request number, when the call had one.</param>
 /// <param name="Scope">Which Bitbucket scope family the call needs, for a 403 that names the right one.</param>
-/// <param name="Resource">What the call was looking for, for a 404 that says so. Free text.</param>
+/// <param name="Resource">
+/// What the call was looking for inside the repository, for a 404 that says so. Free text, such as
+/// <c>pipeline 42</c>. Without it, a 404 names the repository or the pull request.
+/// </param>
+/// <param name="IfMissing">
+/// What to do when <paramref name="Resource"/> does not exist, for that 404: the call that lists
+/// what does. Free text, one sentence.
+/// </param>
 internal readonly record struct ToolCallContext(
     string Tool,
     string? Workspace = null,
     string? Repository = null,
     int? PullRequestId = null,
     ToolScope Scope = ToolScope.PullRequest,
-    string? Resource = null);
+    string? Resource = null,
+    string? IfMissing = null);
 
 /// <summary>
 /// Which family of Bitbucket scopes a tool needs, so a 403 can name the one that is actually
@@ -380,6 +388,27 @@ internal static class ToolErrors
         var message = new StringBuilder("Bitbucket has no such resource (404 Not Found).");
         Append(message, detail);
 
+        // Something inside a repository - a run, a step's log - is missing far more often than the
+        // repository is wrong, so it leads, and the slug advice follows as the other possibility.
+        if (context.Resource is { } resource)
+        {
+            var repository = Repository(context);
+
+            message.Append("\nThis call looked for ").Append(resource).Append(" in ").Append(repository).Append('.');
+
+            if (context.IfMissing is { } ifMissing)
+            {
+                message.Append('\n').Append(ifMissing);
+            }
+
+            message.Append("\nIf ").Append(repository).Append(" is not the repository meant: workspace and repository ")
+                .Append("are the two URL segments of bitbucket.org/{workspace}/{repository}, the slugs rather than ")
+                .Append("the display names, and Bitbucket answers 404, not 403, for a private repository the ")
+                .Append("credential cannot see.");
+
+            return message.ToString();
+        }
+
         message.Append("\nThis call looked for ").Append(Target(context)).Append('.')
             .Append("\nworkspace and repository are the two URL segments of ")
             .Append("bitbucket.org/{workspace}/{repository} — the slugs, not the display names. A pull request ")
@@ -564,14 +593,18 @@ internal static class ToolErrors
     }
 
     /// <summary>Names the thing the call was addressing, for the 403 and 404 messages.</summary>
-    private static string Target(ToolCallContext context)
+    private static string Target(ToolCallContext context) =>
+        context.PullRequestId is { } id
+            ? string.Create(CultureInfo.InvariantCulture, $"pull request #{id} in {Repository(context)}")
+            : $"repository {Repository(context)}";
+
+    /// <summary>The call's <c>workspace/repository</c>, with <c>?</c> for a part it did not have.</summary>
+    private static string Repository(ToolCallContext context)
     {
         var workspace = string.IsNullOrWhiteSpace(context.Workspace) ? "?" : context.Workspace;
         var repository = string.IsNullOrWhiteSpace(context.Repository) ? "?" : context.Repository;
 
-        return context.PullRequestId is { } id
-            ? string.Create(CultureInfo.InvariantCulture, $"pull request #{id} in {workspace}/{repository}")
-            : string.Create(CultureInfo.InvariantCulture, $"repository {workspace}/{repository}");
+        return $"{workspace}/{repository}";
     }
 
     // -------------------------------------------------------------------------------------------

@@ -38,6 +38,9 @@ namespace Bitbucket.Mcp.Tools;
 [McpServerToolType]
 internal sealed class PipelineReadTools
 {
+    /// <summary>What a 404 for one run says to do next.</summary>
+    private const string RunIfMissing = "listPipelines lists the repository's runs with their numbers.";
+
     private PipelineReadTools()
     {
     }
@@ -139,7 +142,12 @@ internal sealed class PipelineReadTools
         var id = ToolDefaults.RequirePipelineId(pipeline);
 
         var context = new ToolCallContext(
-            "getPipeline", resolvedWorkspace, slug, Scope: ToolScope.Pipeline, Resource: $"pipeline {id}");
+            "getPipeline",
+            resolvedWorkspace,
+            slug,
+            Scope: ToolScope.Pipeline,
+            Resource: $"pipeline {id}",
+            IfMissing: RunIfMissing);
 
         return await ToolErrors.ExecuteAsync(context, async () =>
         {
@@ -224,7 +232,8 @@ internal sealed class PipelineReadTools
             resolvedWorkspace,
             slug,
             Scope: ToolScope.Pipeline,
-            Resource: id is not null ? $"pipeline {id}" : $"the pipelines of commit {sha}");
+            Resource: id is not null ? $"pipeline {id}" : $"the pipelines of commit {sha}",
+            IfMissing: id is not null ? RunIfMissing : null);
 
         return await ToolErrors.ExecuteAsync(context, async () =>
         {
@@ -322,7 +331,8 @@ internal sealed class PipelineReadTools
             resolvedWorkspace,
             slug,
             Scope: ToolScope.Pipeline,
-            Resource: $"the log of step {step} of pipeline {id}");
+            Resource: $"the log of step {step} of pipeline {id}",
+            IfMissing: "A step that has not started, or has printed nothing yet, has no log: getPipeline gives each step's state and its uuid.");
 
         return await ToolErrors.ExecuteAsync(context, async () =>
         {

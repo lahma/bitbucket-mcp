@@ -118,6 +118,86 @@ public class ToolErrorMappingTests
     }
 
     /// <summary>
+    /// The pull-request 404 is left word for word as it was when the pipeline tools learnt to name
+    /// what they looked for, the constraint D20 put on 403s: nobody else's message changes.
+    /// </summary>
+    [Test]
+    public async Task NotFoundOfAPullRequestKeepsItsWording()
+    {
+        using var handler = new StubHttpMessageHandler();
+        handler.Enqueue(HttpStatusCode.NotFound, """{"type":"error","error":{"message":"Not found"}}""");
+
+        using var client = ToolTestHost.CreateClient(handler);
+
+        var exception = await Expect.ThrowsAsync<McpException>(() =>
+            PullRequestReadTools.GetPullRequestAsync(
+                client,
+                ToolTestHost.CreateOptions(),
+                Repository,
+                42,
+                Workspace,
+                TestContext.CurrentContext.CancellationToken));
+
+        Assert.That(exception.Message, Is.EqualTo(
+            "Bitbucket has no such resource (404 Not Found).\n" +
+            "Bitbucket said: Not found\n" +
+            "This call looked for pull request #42 in acme/widgets.\n" +
+            "workspace and repository are the two URL segments of bitbucket.org/{workspace}/{repository} — the " +
+            "slugs, not the display names. A pull request number belongs to one repository, so the same number in " +
+            "a different repository is a different pull request (or none).\n" +
+            "Bitbucket also answers 404 — not 403 — for a private repository the credential cannot see, so check " +
+            "the token's access if the slugs are right."));
+    }
+
+    /// <summary>
+    /// A pipeline call's 404 names what it looked for inside the repository, the next call to make
+    /// when there is one, and the slug advice only as the other possibility.
+    /// </summary>
+    [TestCase("listPipelines", "this repository's pipelines in acme/widgets", null)]
+    [TestCase("getPipeline", "pipeline 8173 in acme/widgets", "listPipelines lists the repository's runs")]
+    [TestCase(
+        "getPipelineStepLog",
+        "the log of step {951411fa-aa47-472c-80ce-4f4f4899d1b3} of pipeline 8173 in acme/widgets",
+        "getPipeline gives each step's state")]
+    [TestCase("listCodeInsights", "the code insights on commit 0c1d2e3f4a5b in acme/widgets", null)]
+    public async Task APipelineNotFoundNamesWhatTheCallLookedFor(string tool, string lookedFor, string? ifMissing)
+    {
+        using var handler = new StubHttpMessageHandler();
+        handler.Enqueue(HttpStatusCode.NotFound, """{"type":"error","error":{"message":"Not found"}}""");
+
+        using var client = ToolTestHost.CreateClient(handler);
+
+        var exception = await Expect.ThrowsAsync<McpException>(() => CallPipelineTool(tool, client));
+
+        Assert.That(exception.Message, Does.StartWith("Bitbucket has no such resource (404 Not Found)."));
+        Assert.That(exception.Message, Does.Contain($"\nThis call looked for {lookedFor}.\n"));
+        Assert.That(exception.Message, Does.Contain("\nIf acme/widgets is not the repository meant: "));
+        Assert.That(exception.Message, Does.Not.Contain("This call looked for repository"));
+        Assert.That(exception.Message, Does.Not.Contain("pull request number"));
+
+        if (ifMissing is not null)
+        {
+            Assert.That(exception.Message, Does.Contain(ifMissing));
+        }
+    }
+
+    private static Task CallPipelineTool(string tool, BitbucketApiClient client)
+    {
+        var options = ToolTestHost.CreateOptions();
+        var token = TestContext.CurrentContext.CancellationToken;
+
+        return tool switch
+        {
+            "listPipelines" => PipelineReadTools.ListPipelinesAsync(client, options, Repository, Workspace, cancellationToken: token),
+            "getPipeline" => PipelineReadTools.GetPipelineAsync(client, options, Repository, "8173", Workspace, cancellationToken: token),
+            "getPipelineStepLog" => PipelineReadTools.GetPipelineStepLogAsync(
+                client, options, Repository, "8173", "{951411fa-aa47-472c-80ce-4f4f4899d1b3}", Workspace, cancellationToken: token),
+            "listCodeInsights" => PipelineReadTools.ListCodeInsightsAsync(client, options, Repository, "0c1d2e3f4a5b", Workspace, cancellationToken: token),
+            _ => throw new ArgumentOutOfRangeException(nameof(tool), tool, "No such pipeline tool in this test."),
+        };
+    }
+
+    /// <summary>
     /// A 403 has three plausible causes and the message has to name all three, because only the
     /// first is fixable by changing scopes: a missing scope (read and write do not imply each
     /// other), an API token sent as Bearer rather than Basic, or an account without write access.
