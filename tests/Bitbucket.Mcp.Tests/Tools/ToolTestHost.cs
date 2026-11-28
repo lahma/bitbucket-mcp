@@ -482,17 +482,19 @@ internal sealed class InMemoryServer : IAsyncDisposable
         BitbucketMcpOptions? options = null,
         McpClientOptions? clientOptions = null)
     {
+        options ??= ToolTestHost.CreateOptions();
+
         var clientToServer = new Pipe();
         var serverToClient = new Pipe();
 
         var services = new ServiceCollection();
         services.AddLogging();
-        services.AddSingleton(options ?? ToolTestHost.CreateOptions());
+        services.AddSingleton(options);
         services.AddSingleton(_ => createApiClient());
         services
             .AddMcpServer()
             .WithStreamServerTransport(clientToServer.Reader.AsStream(), serverToClient.Writer.AsStream())
-            .WithBitbucketTools(McpServerSetup.CreateToolSerializerOptions());
+            .WithBitbucketTools(McpServerSetup.CreateToolSerializerOptions(), options);
 
         var provider = services.BuildServiceProvider();
         var stop = new CancellationTokenSource();

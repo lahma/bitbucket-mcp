@@ -64,6 +64,15 @@
     <None Include="../../.mcp/server.json" Pack="true" PackagePath="/.mcp/" />
     <None Include="../../README.md" Pack="true" PackagePath="/" />
   </ItemGroup>
+
+  <ItemGroup>
+    <!-- D26: the shipped skill, served over MCP. Linked from its one location rather than copied:
+         .claude/skills/ is where Claude Code, `npx skills add` and `gh skill install` read it, and
+         where the plugin's skills path points. LogicalName fixes the resource name ServedSkill reads. -->
+    <EmbeddedResource Include="../../.claude/skills/bitbucket-pull-requests/SKILL.md"
+                      Link="Skills/bitbucket-pull-requests/SKILL.md"
+                      LogicalName="bitbucket-pull-requests/SKILL.md" />
+  </ItemGroup>
   <!-- Deliberately absent (D9/D10): RuntimeIdentifiers (would pull ILCompiler packs per RID on
        every restore - the RID reaches publish via -r), PublishSingleFile (ignored under AOT) and
        SelfContained (implied by PublishAot). -->
@@ -74,6 +83,7 @@
 
   <ItemGroup>
     <PackageReference Include="ModelContextProtocol" />
+    <PackageReference Include="ModelContextProtocol.Extensions.Skills" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
     <PackageReference Include="Microsoft.Extensions.Logging.Console" />
     <!-- DPAPI for the token cache. Windows-only code path, guarded by OperatingSystem.IsWindows(). -->

@@ -100,7 +100,7 @@ internal static class McpServerSetup
                 serverOptions.ServerInstructions = ServerInstructions.Text;
             })
             .WithStdioServerTransport()
-            .WithBitbucketTools(jsonOptions);
+            .WithBitbucketTools(jsonOptions, options);
 
         await using var provider = services.BuildServiceProvider();
 
@@ -125,7 +125,8 @@ internal static class McpServerSetup
     }
 
     /// <summary>
-    /// Registers the tool surface and the two filters in front of it: what every transport serves.
+    /// Registers the tool surface, the two filters in front of it and, unless <paramref name="options"/>
+    /// turns it off, the shipped skill: what every transport serves.
     /// </summary>
     /// <remarks>
     /// One <c>WithTools&lt;T&gt;(jsonOptions)</c> per tool class — never <c>WithToolsFromAssembly</c>
@@ -133,7 +134,8 @@ internal static class McpServerSetup
     /// the <c>tools</c> capability and answer <c>tools/list</c>. Factored out of
     /// <see cref="RunStdioAsync"/> so that a test can serve exactly this over an in-memory transport.
     /// </remarks>
-    internal static IMcpServerBuilder WithBitbucketTools(this IMcpServerBuilder builder, JsonSerializerOptions jsonOptions) =>
+    internal static IMcpServerBuilder WithBitbucketTools(this IMcpServerBuilder builder, JsonSerializerOptions jsonOptions, BitbucketMcpOptions options)
+    {
         builder
             .WithTools<PullRequestReadTools>(jsonOptions)
             .WithTools<PullRequestWriteTools>(jsonOptions)
@@ -143,6 +145,11 @@ internal static class McpServerSetup
                 filters.AddCallToolFilter(RefuseUnknownArguments);
                 filters.AddCallToolFilter(ExposeTheCallsClient);
             });
+
+        // D26: the skill is served only when nothing else installs it. Off, the server declares
+        // neither the Skills extension nor the resources capability.
+        return options.ServeSkills ? builder.WithServedSkill() : builder;
+    }
 
     /// <summary>
     /// Runs each call with its request-scoped server visible to the code below the tool, so that a

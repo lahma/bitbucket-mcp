@@ -164,7 +164,19 @@ public class AgentSkillTests
         return string.Join(' ', folded).Trim();
     }
 
-    private static string SkillFile()
+    /// <summary>
+    /// One key of the skill's frontmatter as the repository file spells it, for the tests that check
+    /// what the server serves against the file it was built from.
+    /// </summary>
+    internal static string FrontmatterValue(string key)
+    {
+        var lines = File.ReadAllLines(SkillFile());
+
+        return Value(lines[1..Array.IndexOf(lines, "---", 1)], key);
+    }
+
+    /// <summary>The repository's one copy of the skill.</summary>
+    internal static string SkillFile()
     {
         var file = Path.Combine(RepositoryRoot.FullPath, SkillDirectory, "SKILL.md");
         Assert.That(File.Exists(file), Is.True, $"The shipped skill is missing: {SkillDirectory}/SKILL.md.");

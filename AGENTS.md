@@ -62,10 +62,11 @@ for one person to audit — treat that as a hard constraint, not a preference.
 | D19 | **Pipeline logs are read tail-first, over a byte `Range`, and reduced while streaming.** A step runs under `set -e`, so the failure is the last thing printed; the tool asks for a suffix range and gets the log's full size back in `Content-Range` for free, which is what makes truncation quantified rather than merely flagged. Storage that ignores the header is handled by streaming into a fixed byte ring instead, so memory is bounded by the budget and never by the log; a `416` retries once unranged onto that same path. `HEAD` is never used — the presigned URL is signed for `GET` and answers 403. `pattern` is a literal substring, never a regular expression: the argument comes from a model, and backtracking over a multi-megabyte log is a denial of service against the server that fetched it. Verified against live storage 2026-09-09, including that ranged responses are not compressed. |
 | D20 | **The pipeline surface is read-only, and 403s are scope-aware per tool.** Running or stopping a pipeline needs `pipeline:write` on top of the read scope and spends build minutes; the problem being solved is diagnosis. Reading pipelines needs `pipeline` / `read:pipeline:bitbucket`, which **no existing user's credential has**, so `ToolCallContext` carries a `ToolScope` and `ToolErrors.Forbidden` branches on it: the pipeline message names that scope in both vocabularies, names the `logout`/`login` step (widening a consumer does not widen a cached grant), and offers `listCodeInsights` as a fallback. The pull-request branch is byte-identical to what it was, so nobody else's 403 grew a line. |
 | D21 | **An empty `reviewers` array means an empty reviewer list.** `null` and `[]` are different: omitting the field lets Bitbucket apply the repository's default-reviewer rule, while `[]` sends `"reviewers": []` and is the only way to say "nobody". This reverses the original choice — `CleanList` folded both to null, so clearing was inexpressible — because opening pull requests without default reviewers is a normal thing to want, and on `updatePullRequest` there was otherwise no way to remove a reviewer at all. `CleanListPreservingEmpty` keeps the two apart; `CleanList` is unchanged and still serves `paths`. | |
-| D22 | **The plugin manifest writes to `CLAUDE_PLUGIN_OPTION_*`, never to the plain variable names.** A Claude Code manifest maps every declared option into the server's environment through a `${user_config.X}` placeholder, and an option the user never filled in substitutes as the **empty string** rather than being omitted — so mapping it onto `BITBUCKET_ACCESS_TOKEN` set that variable to `""` in the child process and shadowed a value the user already had ([#4](https://github.com/lahma/bitbucket-mcp/issues/4)). With three auth mechanisms in a precedence chain the failure was silent: it demoted the caller to the next mechanism, or off the end of the chain into a browser sign-in nobody asked for. `BitbucketMcpOptions.ReadConfigured` therefore reads the prefixed name first, blank treated as absent, falling back to the plain one; a filled prompt still wins and a blank one changes nothing. `${user_config.KEY:-fallback}` is **not** an alternative — the substituter's capture group is `[^}]+`, so the whole `key:-fallback` string is looked up as an option name, is undefined, and throws, and the plugin fails to load. `PluginManifestTests` fails if the manifest is ever mapped back.
+| D22 | **The plugin manifest writes to `CLAUDE_PLUGIN_OPTION_*`, never to the plain variable names.** A Claude Code manifest maps every declared option into the server's environment through a `${user_config.X}` placeholder, and an option the user never filled in substitutes as the **empty string** rather than being omitted — so mapping it onto `BITBUCKET_ACCESS_TOKEN` set that variable to `""` in the child process and shadowed a value the user already had ([#4](https://github.com/lahma/bitbucket-mcp/issues/4)). With three auth mechanisms in a precedence chain the failure was silent: it demoted the caller to the next mechanism, or off the end of the chain into a browser sign-in nobody asked for. `BitbucketMcpOptions.ReadConfigured` therefore reads the prefixed name first, blank treated as absent, falling back to the plain one; a filled prompt still wins and a blank one changes nothing. `${user_config.KEY:-fallback}` is **not** an alternative — the substituter's capture group is `[^}]+`, so the whole `key:-fallback` string is looked up as an option name, is undefined, and throws, and the plugin fails to load. `PluginManifestTests` fails if the manifest is ever mapped back. The block's one entry that is not a placeholder, `CLAUDE_PLUGIN_OPTION_BITBUCKET_MCP_SKILLS: "off"` (D26), takes the prefix too: a fixed value is never blank, so it cannot shadow anything, and under the prefix it is read first and so wins over the user's environment. `PluginManifestTests` names it as the only fixed setting and fails on any other, and on any credential that is a literal instead of a prompt.
 | D23 | **The target framework stays `net10.0` (LTS) through .NET 11.** Measured 2026-11-18 on SDK 10.0.404 and 11.0.100: `net11.0` grows the win-x64 AOT binary 2% (all of it runtime), leaves startup unchanged, and ends support the same month (2028-11). Its one gain is the server's restore graph falling from 21 packages to 12, because .NET 11 moved `Microsoft.Extensions.*.Abstractions`, `Options` and `Primitives` into the shared framework — and only with `net11.0` *alone*; carrying `net10.0` as well keeps the old graph. Revisited the same day, once the RID-specific packages (D17) existed: a .NET 10 SDK's `dnx` installs and runs a `net11.0` RID package, whose binary sits under `tools/any/<rid>/` with no framework in its path, so `net11.0` alone no longer breaks `dnx` (or the Claude Code plugin) on the five native platforms. Two costs remain: the `any` fallback would need the .NET 11 runtime everywhere else, and SDK 11 changes what `Pack` does — its RID-less `dotnet pack` also AOT-compiles every RID of the host's OS, failing with NETSDK1047 unless restore covers them, where SDK 10 builds the pointer alone. Against a 2% larger binary and no faster start, nine fewer packages — all Microsoft's, and still shipped, inside the shared framework — pay for neither. It needs no `NuGet.Frameworks` pin in `build/`: that pin was load-bearing only while Fallout's `ITest` evaluated test projects in-process, and the hand-written `Test` target (D11) does not — SDK 11.0.100 with `net11.0` runs the simulated CI `Test` green without it (2026-11-18). Revisit at .NET 12 LTS. |
 | D24 | **An argument the schema does not name is refused, not dropped.** The SDK binds arguments by exact name and ignores the rest, so a mis-cased required argument failed with a bare "An error occurred invoking", and a mis-cased optional one vanished — `Workspace` for `workspace` silently ran the call against `BITBUCKET_DEFAULT_WORKSPACE`, which for a write tool is a change in the wrong place. A call-tool filter registered by `McpServerSetup.WithBitbucketTools` checks the names in `arguments` against the tool's input schema before the tool runs (`ToolArguments`) and answers with a tool error that names each unknown argument and, when only the case differs, the spelling meant. It is a tool error, not a protocol error, because the model is what has to correct the call. Only `arguments` is checked: `_meta` and anything else a client adds travel beside it in `params`. `ToolArgumentTests` asserts every tool accepts all of its own schema's names, and drives the filter through a real `McpClient`. |
 | D25 | **Each release is listed in the official MCP Registry by the build, after nuget.org.** `PublishMcpRegistry` runs in `publish.yml` after `Publish` and posts `.mcp/server.json` to `registry.modelcontextprotocol.io` as `io.github.lahma/bitbucket-mcp`, logged in with a registry token exchanged for the job's GitHub OIDC token — no secret, and no `mcp-publisher` binary downloaded into the release path, for the reason D17 keeps the NuGet exchange in C#. The registry refuses a NuGet entry until nuget.org serves the README of that exact version with `mcp-name: <server name>` in it (its ownership proof), and nuget.org takes minutes to validate and index a push, so the target first polls that README, through the service index's `ReadmeUriTemplate/6.13.0`, and then every package of the version, through `PackageBaseAddress/3.0.0`, which nuget.org serves minutes after the README — for up to 45 minutes in all. It runs last so it can neither hold up nor undo the nuget.org push, and a rerun is safe: a version the registry already lists is reported and skipped, since versions there are immutable. |
+| D26 | **The shipped skill is also served over MCP, through the Skills extension.** `io.modelcontextprotocol/skills` (SEP-2640, Final) has a server declare the extension and the `resources` capability in `server/discover`, describe its skills through `skills/list` and `skills/get`, and serve their files through `resources/read`. Claude Code loads such skills from v2.1.331, and only over protocol 2026-07-28; VS Code has them on by default since 1.147. Before, a `dnx` or `claude mcp add` install got the tools and none of the playbook. The project file embeds `.claude/skills/bitbucket-pull-requests/SKILL.md` from where it lives, so it is still one copy, and `WithBitbucketTools` serves it at `skill://bitbucket-pull-requests/SKILL.md` through `ModelContextProtocol.Extensions.Skills` (`ServedSkill`). It goes to the SDK as raw bytes rather than through `FromText`, so the manifest's digest is the repository file's. `MCPEXP005`, the SDK's experimental marker, is suppressed by a pragma at that one call site, not for the project. `BITBUCKET_MCP_SKILLS=off` turns serving off; the server then declares neither the extension nor `resources`. The Claude Code plugin sets it, because it installs the same file as a plugin skill and a client would otherwise list it twice, and it keeps that `skills` path because MCP skills are unavailable in `claude -p`, the Agent SDK, on Bedrock and Vertex, with API-key logins, and on Team or Enterprise plans until an admin enables them. The switch is the plugin's one fixed setting rather than a prompt, under the `CLAUDE_PLUGIN_OPTION_` prefix like the rest of its `env` block; D22 says why a fixed value needs none of that protection and takes the prefix anyway. The cost is binary size, +13.8% on win-x64, almost none of it the extension's own code: registering a resource roots SDK resource machinery that nothing reached before (*Package budget changes*, 2026-11-28). `SmokeTest` drives the 2026-07-28 path against the AOT binary (*Testing*). |
 | D27 | **Tool results are escaped for a JSON reader, not for HTML, and a default result fits Claude Code's inline limit.** A structured result carries its JSON twice, as `structuredContent` and as the text of one content block, and clients differ in which one they hand the model: Codex, Cursor, Gemini CLI, VS Code and most others pass on the text block, while Claude Code passes on `structuredContent` (verified 2026-11-28 through a plugin: the model saw `<`, `—` and quotes verbatim while the wire text carried their escapes). The text block is written with the per-tool serializer options, whose default encoder spells every `+`, `<`, `>`, `'` and `"` — most of a diff — and every non-ASCII character as a six-character escape. Measured on this server's own results, the default encoder made a one-file diff 15.6% larger than relaxed escaping, a whole pull request's diff at the default budgets 13.8%, the tail of a real CI log 11.2% and a search of it 7.3%; each escape costs several tokens, in the very lines a `codeSnippet` has to copy back verbatim. `CreateToolSerializerOptions` therefore sets `JavaScriptEncoder.UnsafeRelaxedJsonEscaping`. That saves tokens in the clients that read the text block and changes nothing in Claude Code's own context. It is safe because the text is never embedded in HTML or a script, which is what those escapes defend against: it travels as a JSON-RPC string, which the SDK's protocol serializer escapes again on the way to the wire, and quotes, backslashes and control characters are still escaped. Separately, Claude Code moves a result over 50,000 characters (or 25,000 tokens) into a file and gives the model the path instead (code.claude.com/docs/en/mcp, *MCP output limits and warnings*); for this server that file is one line of JSON, which the Read tool cannot page through, and the default 4,000-line diff budget was several times the limit. So the diff and the step log each carry a **character budget** beside their line budgets — `BITBUCKET_MCP_MAX_DIFF_CHARS` and `BITBUCKET_MCP_MAX_LOG_CHARS`, 40,000 by default, which leaves room for escaping and the fields around the text. It counts raw characters, a newline per line, headers and markers included, and no tool argument raises it. A cut stays visible (hard rule 4), and its marker points at a call that shows more only when one exists: the first file a response budget cut says that a re-run shows no more and points at a local `git diff`, and a log the budget cut says that a larger `maxLines` comes back the same. A result is never empty for want of room, the rule the diff keeps by always starting its first file: the last line of a tail, the first line of a head and the first match of a search always come back, and one longer than the whole budget — a minified bundle, a JSON dump — is cut inside, keeping its end, its start or the text around the match, with a marker saying how much of it is shown. `ToolResultTextTests` measures the text block through a real `McpClient`; the serialized `structuredContent` is about the same size, so the same bound holds for what Claude Code hands the model. |
 | D29 | **A sign-in a tool call starts shows its link in that call's client, when the client can show one.** When the browser sign-in is needed and the call's client declared URL-mode elicitation (Claude Code declares `form` and `url`), the authorize URL goes out as a URL elicitation — `mode: "url"`, an `elicitationId`, and a message that says what the link is and that the browser comes back to this machine — and the server opens no browser of its own: one prompt instead of two, in the window the user is watching, where before a server that could not launch a browser left the URL on stderr, which most clients never show. The client has to be the one *of that call*, and the sign-in starts in the HTTP handler chain, below the tool: a call-tool filter runs every call inside `ClientUrlElicitor.RunInToolCallAsync`, whose `AsyncLocal` carries the request-scoped `McpServer` down to `InteractiveAuthenticator` with no parameter on any tool, client or provider method in between. The request-scoped server, not the root one, because it is what reads the capabilities a 2026-07-28 client declares per request in `_meta` (and reports the `initialize` ones before that revision), and what delivers the elicitation as an MRTR input request on 2026-07-28. Everything after the link is unchanged — the listener bound first, `state`, the timeout, the token exchange — and once the callback lands the server sends `notifications/elicitation/complete`. Because the sign-in runs inside the request that needs the credential, the request timeout now bounds Bitbucket alone: `HttpClient.Timeout` is infinite, and `RequestTimeoutHandler`, below `AuthenticationHandler` and above `RetryHandler`, gives each exchange — its attempts and their backoff — the 100 s the client used to give everything, sign-in included, which cut the 180 s `BITBUCKET_MCP_AUTH_TIMEOUT_SECONDS` short at 100. Its timeout wraps a `TimeoutException`, as `HttpClient`'s own does, and that is what `ToolErrors` now tells a timeout from a cancellation by: on .NET 10 `HttpClient` stamps its timeout with its own cancelled token, so the "did not answer in time" error used to reach the caller as a cancellation. A declined or dismissed link ends the sign-in at once as `SignInDeclined`: no wait for a callback that will not come, and no browser opened behind the user's answer. A client without URL mode, a client that fails the request, and `bitbucket-mcp login` keep the browser path. `BITBUCKET_MCP_NO_BROWSER` still turns the sign-in off altogether, because whoever opens the link, the browser has to reach this machine's loopback listener. `SignInElicitationTests` drives all three outcomes through a real `McpClient` on both revisions. |
 
@@ -166,7 +167,7 @@ Three of those rows are judgement calls rather than readings of the API:
 
 `.claude/skills/bitbucket-pull-requests/SKILL.md` is an [Agent Skill](https://agentskills.io)
 shipped with the repository. It is the **only** copy — there is no second one under `.agents/`, and
-none inside a plugin directory either. Everything that installs it installs *that* file:
+none inside a plugin directory either. Everything that installs or serves it uses *that* file:
 
 - **Claude Code, in a checkout**: loaded as a project skill, because `.claude/skills/` is where
   project skills live. Nothing to install.
@@ -175,6 +176,10 @@ none inside a plugin directory either. Everything that installs it installs *tha
 - **Every other tool**: `npx skills add lahma/bitbucket-mcp` and `gh skill install` both scan
   `.claude/skills/` in the source repository and write to whatever location the target agent uses,
   so no second location is needed here for Codex, Gemini CLI, Cursor or Copilot to install it.
+- **Every client that speaks the MCP Skills extension**: the project file embeds the file into the
+  binary, linked from `.claude/skills/` rather than copied, and the server serves it at
+  `skill://bitbucket-pull-requests/SKILL.md` (D26). A `dnx` or `claude mcp add` install gets the
+  skill with no second step, always the one written for that binary's tools.
 
 ### The plugin and its marketplace
 
@@ -187,7 +192,7 @@ directly. The cost is that installing copies the tracked tree — about 1.2 MB �
 cache; that is the price of one canonical file, and it was judged worth paying.
 
 The same manifest bundles the MCP server (`dnx bitbucket-mcp@{version} --yes`), so one
-`/plugin install` delivers the skill and the server together. Two things about it are deliberate:
+`/plugin install` delivers the skill and the server together. Three things about it are deliberate:
 
 - **The `dnx` pin is explicit, never floating.** Claude Code keys plugin updates off the plugin
   `version`; a floating package id would let the server change under a user whose plugin version
@@ -199,6 +204,12 @@ The same manifest bundles the MCP server (`dnx bitbucket-mcp@{version} --yes`), 
   `${user_config.…}`. The test asserts the two agree, including that a variable marked `isSecret`
   is marked `sensitive` — an unmarked secret is written to `settings.json` in the clear, and a
   mistyped placeholder is passed to the server as a literal credential rather than failing.
+- **The bundled server does not serve the skill as well.** The server serves the skill over MCP
+  (D26), and the plugin already installs it as a plugin skill, so a client would list it twice. The
+  `env` block therefore fixes `CLAUDE_PLUGIN_OPTION_BITBUCKET_MCP_SKILLS` to `off`, its one entry
+  that is not a prompt (D22 says why that one is safe). The plugin's own `skills` path stays: MCP
+  skills are unavailable in `claude -p`, the Agent SDK, on Bedrock and Vertex, with API-key logins,
+  and on Team or Enterprise plans until an admin enables them, and a plugin skill works in all of them.
 
 Validate both manifests with the official CLI, which is non-interactive:
 
@@ -233,14 +244,16 @@ that actually starts Bitbucket work, and its always-loaded part is the frontmatt
 alone. Guidance that only matters mid-workflow belongs in the skill; guidance a client needs before
 the first call belongs in `ServerInstructions`.
 
-`AgentSkillTests` is what stops it drifting — see *Testing*.
+`AgentSkillTests` is what stops it drifting, and `ServedSkillTests` what keeps the served copy the
+repository file, byte for byte — see *Testing*.
 
 ## Package budget
 
 Complete, as of the initial implementation. Versions are centrally pinned in
 `Directory.Packages.props`.
 
-- `src/Bitbucket.Mcp`: `ModelContextProtocol` (pinned exactly, `[2.4.0]`),
+- `src/Bitbucket.Mcp`: `ModelContextProtocol` and `ModelContextProtocol.Extensions.Skills` (D26),
+  both pinned exactly, `[2.4.0]`,
   `Microsoft.Extensions.DependencyInjection`, `Microsoft.Extensions.Logging.Console`,
   `System.Security.Cryptography.ProtectedData` (DPAPI; Windows-only code path).
 - `tests/`: `NUnit`, `NUnit3TestAdapter` (the MTP runner), `NUnit.Analyzers`, `GitHubActionsTestLogger`
@@ -304,6 +317,25 @@ which this repository does not reference, and the server speaks stdio only. Veri
   schemas for delegating tools. The server builds with no new warning, every schema test passes,
   and the AOT binary grows 14 KB.
 
+**2026-11-28 — `ModelContextProtocol.Extensions.Skills` `[2.4.0]` in `src/Bitbucket.Mcp` (D26).** The
+SDK's implementation of the MCP Skills extension (SEP-2640), published from the same repository at
+the same version as `ModelContextProtocol`. Its only dependency is `ModelContextProtocol [2.4.0]`,
+our exact pin, so it brings nothing transitive: the server's restore graph goes from 23 packages to
+24 (`obj/project.assets.json`, the host RID's ILCompiler and ILLink packs included). It is 145 KB,
+declares `IsAotCompatible` and `IsTrimmable`, and is pinned exactly, like the SDK it extends, since
+the two move together. Nothing already present does the job: the base SDK has no `skills/list` or
+`skills/get` handler and no manifest of digests and sizes for served files, and writing them by hand
+would mean owning a protocol extension the SDK maintains. The measured cost is in the binary, not
+the graph: win-x64 Native AOT 19,829,248 → 22,568,960 bytes (+2,739,712, +13.8%). An ILC map diff
+puts the package's own code at 119 KB. The rest is SDK and BCL code that registering any resource
+roots: Regex, about 250 KB with its `SearchValues`, for URI-template matching;
+`System.ComponentModel.TypeConverter`, about 74 KB, for `AIFunctionMcpServerResource`'s parameter
+binding; and about 240 KB of generic instantiations in `System.Collections`. It is linked in whether
+or not `BITBUCKET_MCP_SKILLS` turns serving off. Time from spawn to the `tools/list` answer moved from
+84 ms to 87 ms (median of 12 alternating runs of both binaries, same machine). `tools/list` is
+unchanged at 57,910 bytes on 2025-06-18, and is 58,057 on 2026-07-28, which adds its cache fields
+and `_meta`.
+
 **Held deliberately, and not stale:** `Fallout.Common` / `Fallout.Components` stay on the 10.x line
 because 11.0.x is the *edge* channel and sorts higher only as a versioning artifact — see *Build*.
 The target framework stays `net10.0` (D23).
@@ -319,8 +351,9 @@ transitive `Fallout.Utilities.Net` — no new `PackageReference` anywhere, and n
 ```
 .claude-plugin/             marketplace.json + plugin.json — the repository as its own Claude Code
                             plugin marketplace, source "./" (PluginManifestTests)
-.claude/skills/             The shipped Agent Skill (one canonical copy; AgentSkillTests keeps its
-                            tool references in step with the inventory)
+.claude/skills/             The shipped Agent Skill (one canonical copy, also embedded into the
+                            binary and served over MCP, D26; AgentSkillTests keeps its tool
+                            references in step with the inventory)
 .claude/CLAUDE.md           Imports AGENTS.md for Claude Code — under .claude/, because the root is
                             the plugin's root (see *The plugin and its marketplace*)
 .mcp/server.json            MCP server manifest (D17), packed into the NuGet package at
@@ -329,8 +362,8 @@ transitive `Fallout.Utilities.Net` — no new `PackageReference` anywhere, and n
 src/Bitbucket.Mcp/          One production project (D1); AssemblyName bitbucket-mcp
   Program.cs                Entry point — hands argv straight to the CLI dispatcher
   McpServerSetup.cs         DI wiring, JSON options (D6), tool registration with the argument-name
-                            guard (D24) and the filter that exposes the call's client (D29), stdio
-                            run loop
+                            guard (D24), the filter that exposes the call's client (D29) and the
+                            served skill (D26), stdio run loop
   ServerVersion.cs          Product name + version, read from the assembly (build stamps it)
   Cli/                      login / logout / status / help (D15). The ONLY place stdout is legal
   Configuration/            BitbucketMcpOptions.FromEnvironment() — the complete env-var surface
@@ -347,7 +380,8 @@ src/Bitbucket.Mcp/          One production project (D1); AssemblyName bitbucket-
                             — the Diffs/ analogue, and the only novel logic in the pipeline surface
   Tools/                    PullRequestReadTools, PullRequestWriteTools, PipelineReadTools,
                             ToolDefaults, ParameterDescriptions, ToolErrors, ToolArguments (D24),
-                            ResultMapper (+ ResultMapper.Pipelines), ServerInstructions
+                            ResultMapper (+ ResultMapper.Pipelines), ServerInstructions,
+                            ServedSkill (D26)
   Tools/Models/             Result records and BitbucketToolJsonContext (camelCase)
 tests/Bitbucket.Mcp.Tests/  The single test project; internals visible via InternalsVisibleTo
 .github/workflows/          build.yml and publish.yml are GENERATED from the two [GitHubActions]
@@ -390,7 +424,7 @@ override properties gone. Do not "update" it. The CLI is pinned in `.config/dotn
 
 ```powershell
 .\build.ps1 Test          # restore, compile, run tests
-.\build.ps1 SmokeTest     # AOT publish + real stdio JSON-RPC handshake against the binary
+.\build.ps1 SmokeTest     # AOT publish + real stdio JSON-RPC exchanges, on both protocol revisions
 .\build.ps1 Pack          # the pointer and `any` tool packages (D17) into artifacts/packages
 .\build.ps1 PackRuntime   # the Native AOT tool package for the host RID, handshaken from inside it
 ```
@@ -459,10 +493,16 @@ reflection or by scanning the source tree. Do not delete one to make a change pa
   before that would still have read as correct. It is therefore a **fourth** place a new tool has to
   be added, after the *Tool table*, `ToolInventoryTests` and `Build.cs`. The frontmatter is checked
   too: `name` must equal the directory name and satisfy the Agent Skills spec's charset, and
-  `description` must be present and within 1024 characters.
+  `description` must be present and within 1024 characters. `ServedSkillTests` reads the same
+  file back from the server, over a real `McpClient` on protocol 2026-07-28: `skills/list` gives
+  exactly that skill with that frontmatter, `resources/read` its very bytes, the SDK's
+  `SkillVerifier` passes, and with `BITBUCKET_MCP_SKILLS=off` neither the extension nor the
+  `resources` capability is declared (D26).
 - **The plugin manifest never maps a credential onto its plain variable name** (D22).
   `PluginManifestTests` asserts that every `env` key carries the `CLAUDE_PLUGIN_OPTION_` prefix and
-  that no plain `BITBUCKET_*` name appears as one. Reverting that mapping is a one-word edit whose
+  that no plain `BITBUCKET_*` name appears as one. Its one fixed value, the skill switch (D26), is
+  named in the test as the only exception, can never be a credential, and is read back through
+  `BitbucketMcpOptions` to prove it turns serving off. Reverting that mapping is a one-word edit whose
   entire effect is invisible — the plugin still installs, still starts, and silently authenticates
   as something other than what the user configured.
 - **The plugin manifests still describe a working install.** `PluginManifestTests` asserts that the
@@ -485,9 +525,17 @@ reflection or by scanning the source tree. Do not delete one to make a change pa
   first show at release time.
 
 `SmokeTest` is the end-to-end check the unit tests cannot be: it publishes the Native AOT binary,
-spawns it, and drives a real `initialize` / `notifications/initialized` / `tools/list` exchange
-over stdio, asserting `serverInfo.name` and all twenty-two tool names. The same handshake runs
-against every program a tool package ships: `Pack` runs the `any` fallback the way the CLI does,
+spawns it, and drives two real exchanges over stdio, one per protocol revision. On 2025-06-18 it is
+`initialize` / `notifications/initialized` / `tools/list`, asserting `serverInfo.name` and all
+twenty-two tool names. On 2026-07-28, which has no handshake (every request carries the revision,
+the client capabilities and the client info in `_meta`) and is the revision Claude Code loads MCP
+skills over, it is `server/discover` (the Skills extension and `resources` are declared),
+`tools/list` (the same names), `skills/list` (the shipped skill) and a `tools/call` of
+`getPullRequest` with `Workspace` for `workspace`, which must come back `isError` naming the
+spelling meant (D24) — answered before any tool runs, so it needs no credentials. The skill switch
+is removed from the child's environment, so the default is what is tested. It reports the size of
+`tools/list` on both revisions. The same two exchanges run against every program a tool package
+ships: `Pack` runs the `any` fallback the way the CLI does,
 `dotnet bitbucket-mcp.dll`, and `PackRuntime` the native binary extracted from its package — a
 second publish, so a second binary, and the one `dnx` users get. CI runs `Test`, `SmokeTest` and
 `Pack` on every push and pull request.

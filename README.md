@@ -9,12 +9,13 @@ blocks a merge, merge (merge queues included), decline, and then find the failin
 step and the line of its log that explains it. It includes the gaps in Atlassian's own Bitbucket
 tools (update, decline, request changes, unapprove, diffstat, inline comments, comment edits, thread
 resolution, tasks, build statuses, mergeability, default reviewers, pipeline logs, code insights). It is written in C# on .NET 10 and ships as a Native AOT binary per platform: one
-self-contained executable, about 18 MB on win-x64 (6 MB in the release archive), starting in
+self-contained executable, about 21 MB on win-x64 (7 MB in the release archive), starting in
 roughly ten milliseconds. The point of the project is a supply chain one person can actually audit
-— four direct package references over a transitive closure of seventeen, every one of them from
+— five direct package references over a transitive closure of eighteen, every one of them from
 Microsoft or the official MCP organisation:
-[`ModelContextProtocol`](https://www.nuget.org/packages/ModelContextProtocol) (pinned exactly to
-2.4.0), `Microsoft.Extensions.DependencyInjection`, `Microsoft.Extensions.Logging.Console` and
+[`ModelContextProtocol`](https://www.nuget.org/packages/ModelContextProtocol) and its Skills
+extension `ModelContextProtocol.Extensions.Skills` (both pinned exactly to 2.4.0),
+`Microsoft.Extensions.DependencyInjection`, `Microsoft.Extensions.Logging.Console` and
 `System.Security.Cryptography.ProtectedData`. Tool names follow Atlassian's camelCase verbNoun
 convention, so it sits alongside the official Atlassian MCP server without a naming clash. MIT
 licensed.
@@ -323,7 +324,8 @@ absolute path to the executable.
 ### Claude Code
 
 The shortest path is the plugin — it wires the server *and* the workflow skill in one step, and
-prompts for the credentials. See [Agent skill](#agent-skill). To register only the server:
+prompts for the credentials. See [Agent skill](#agent-skill). To register only the server, which on
+Claude Code 2.1.331 and later still brings the skill, served by the server itself:
 
 ```bash
 claude mcp add bitbucket \
@@ -401,6 +403,7 @@ to report it — stdout is the protocol channel).
 | `BITBUCKET_MCP_TOKEN_FILE` | per-OS (see [Security](#security)) | Full path of the OAuth token cache file, overriding the per-OS default. |
 | `BITBUCKET_MCP_NO_BROWSER` | `0` | `1` turns the interactive sign-in off: no browser is launched and no sign-in link is offered to the client, and a call that needs a sign-in fails with what to do instead. Accepts `1/true/yes/on` and `0/false/no/off`. |
 | `BITBUCKET_MCP_AUTH_TIMEOUT_SECONDS` | `180` | Bound, in seconds (1–3600), on a browser sign-in started from inside a tool call. |
+| `BITBUCKET_MCP_SKILLS` | `on` | `off` stops serving the [workflow skill](#agent-skill) over MCP: the server then declares neither the Skills extension nor the `resources` capability. The Claude Code plugin sets it, because it installs the skill itself. Accepts `1/true/yes/on` and `0/false/no/off`. |
 | `BITBUCKET_MCP_LOG_LEVEL` | `Information` | Minimum level for the stderr logger: `Trace`, `Debug`, `Information`, `Warning`, `Error`, `Critical`, `None`. |
 | `BITBUCKET_MCP_MAX_LINES_PER_FILE` | `400` | Diff lines returned per file before truncation (1–100000). Overridable per call with `maxLinesPerFile`. |
 | `BITBUCKET_MCP_MAX_DIFF_LINES` | `4000` | Diff lines returned per response before truncation (1–1000000). |
@@ -568,7 +571,23 @@ schema only describes its own tool. That, plus the recovery moves (555, an ambig
 its one-paragraph description is always in context; the body loads when a Bitbucket task actually
 starts.
 
-There is exactly one copy of the file, and everything below installs that copy.
+There is exactly one copy of the file, and everything below serves or installs that copy.
+
+### From the server itself
+
+The binary carries the file and serves it over MCP, through the
+[Skills extension](https://modelcontextprotocol.io/extensions/skills/overview)
+(`io.modelcontextprotocol/skills`), at `skill://bitbucket-pull-requests/SKILL.md`. A client that
+supports the extension lists the skill beside the tools, so a server installed with `dnx` or
+`claude mcp add` brings its playbook along, and it is always the playbook written for that binary's
+tools. Claude Code loads MCP skills from 2.1.331, over protocol revision 2026-07-28; VS Code has them
+on by default since 1.147.
+
+Claude Code does not load MCP skills everywhere yet: not in `claude -p` or the Agent SDK, not on
+Bedrock or Vertex or with an API-key login, and on Team and Enterprise plans only once an admin
+enables them. The plugin below installs the skill as a plugin skill, which works in all of those.
+`BITBUCKET_MCP_SKILLS=off` stops the server serving it, for when the skill reaches a client another
+way too and would otherwise be listed twice.
 
 ### Claude Code: the plugin
 
@@ -598,7 +617,9 @@ workspace. Every field is optional and each maps to the environment variable of 
 *Environment variables* below; secrets go to the OS keychain rather than to `settings.json`. Nothing
 has to be downloaded first: the plugin runs the server with `dnx`, so it needs the .NET 10 SDK,
 and it is **pinned to the release it shipped with** rather than floating, so the skill and the
-server it describes always move together. `/plugin update` picks up the next release.
+server it describes always move together. `/plugin update` picks up the next release. The plugin
+also sets `BITBUCKET_MCP_SKILLS` to `off` for the server it starts: it installs the skill itself,
+and a client would otherwise list it twice, once as the plugin's skill and once as the server's.
 
 Working inside a checkout of this repository needs none of that — `.claude/skills/` is loaded as a
 project skill automatically.
@@ -629,7 +650,8 @@ uploads to claude.ai and the Skills API unchanged.
 
 Both the skill and the plugin manifests are checked against the server on every build: one test
 cross-references every tool the skill names against the real tool inventory in both directions, so
-it can neither name a tool that does not exist nor quietly omit one that does; another asserts that
+it can neither name a tool that does not exist nor quietly omit one that does; another reads the
+skill back from the server over MCP and requires the very bytes of the file; another asserts that
 the plugin's skill path still resolves, that its version is the one in `CHANGELOG.md`, that the
 `dnx` pin matches it, and that every credential it prompts for reaches the server.
 
@@ -773,8 +795,8 @@ stderr; MCP clients usually surface it in a server log pane.
   `api.bitbucket.org`. A redirect anywhere else is still followed, but as an anonymous request. The
   header is never set on the `HttpClient` itself, so nothing can leak by default.
 
-- **The supply chain is four direct package references**, resolving to a transitive closure of
-  seventeen — every one of them from Microsoft or the official MCP organisation. All of it is
+- **The supply chain is five direct package references**, resolving to a transitive closure of
+  eighteen — every one of them from Microsoft or the official MCP organisation. All of it is
   centrally pinned in `Directory.Packages.props` with transitive pinning on, and the MCP SDK is
   pinned to an exact version. Adding one requires a recorded decision in
   [AGENTS.md](AGENTS.md). Builds are deterministic and SourceLink-enabled, so a release binary can
@@ -791,7 +813,7 @@ git clone https://github.com/lahma/bitbucket-mcp.git
 cd bitbucket-mcp
 
 ./build.sh Test           # restore, compile, run the tests
-./build.sh SmokeTest      # AOT publish + a real stdio JSON-RPC handshake against the binary
+./build.sh SmokeTest      # AOT publish + real stdio JSON-RPC exchanges, on both protocol revisions
 ./build.sh Pack           # the pointer and 'any' NuGet tool packages, into artifacts/packages
 ./build.sh PackRuntime    # the Native AOT tool package for this machine's platform
 ```

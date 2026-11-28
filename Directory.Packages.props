@@ -9,6 +9,10 @@
   <ItemGroup Label="App">
     <!-- Exact pin: the MCP SDK's AOT/serializer contract is verified against this version only. -->
     <PackageVersion Include="ModelContextProtocol" Version="[2.4.0]" />
+    <!-- The Skills extension (SEP-2640), which serves the shipped SKILL.md over MCP (D26). Pinned
+         exactly like the SDK it extends: it depends on ModelContextProtocol [2.4.0] and nothing else,
+         so the two move together. -->
+    <PackageVersion Include="ModelContextProtocol.Extensions.Skills" Version="[2.4.0]" />
     <PackageVersion Include="Microsoft.Extensions.DependencyInjection" Version="10.0.15" />
     <PackageVersion Include="Microsoft.Extensions.Logging.Console" Version="10.0.15" />
     <PackageVersion Include="System.Security.Cryptography.ProtectedData" Version="10.0.15" />

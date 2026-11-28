@@ -166,12 +166,12 @@ partial class Build
             // The fallback ships a program too, so it answers a handshake before it ships - run the way
             // the CLI runs a framework-dependent tool, `dotnet bitbucket-mcp.dll`.
             var dll = ExtractPackage(PackageFile("any")).GlobFiles($"tools/**/{ProductName}.dll").Single();
-            var (tools, _) = AssertServerAnswers(new ServerUnderTest("dotnet", $"\"{dll}\"", dll.Parent));
+            var tools = AssertServerAnswers(new ServerUnderTest("dotnet", $"\"{dll}\"", dll.Parent));
 
             ReportSummary(_ => _
                 .AddPair("Version", Version)
                 .AddPair("Packages", "pointer, any")
-                .AddPair("Fallback tools", tools.ToString()));
+                .AddPair("Fallback tools", tools.Tools.ToString()));
         });
 
     Target PackRuntime => _ => _
@@ -209,11 +209,11 @@ partial class Build
             }
 
             var glibc = IsLinuxRuntime ? AssertGlibcFloor(binary) : null;
-            var (tools, _) = AssertServerAnswers(new ServerUnderTest(binary, string.Empty, binary.Parent));
+            var tools = AssertServerAnswers(new ServerUnderTest(binary, string.Empty, binary.Parent));
 
             ReportSummary(_ => _
                 .AddPair("Package", PackageFile(Runtime).Name)
-                .AddPair("Tools", tools.ToString())
+                .AddPair("Tools", tools.Tools.ToString())
                 .AddPairWhenValueNotNull("Needs glibc", glibc));
         });
 

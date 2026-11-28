@@ -23,7 +23,8 @@
         "CLAUDE_PLUGIN_OPTION_BITBUCKET_ACCESS_TOKEN": "${user_config.bitbucket_access_token}",
         "CLAUDE_PLUGIN_OPTION_BITBUCKET_EMAIL": "${user_config.bitbucket_email}",
         "CLAUDE_PLUGIN_OPTION_BITBUCKET_API_TOKEN": "${user_config.bitbucket_api_token}",
-        "CLAUDE_PLUGIN_OPTION_BITBUCKET_DEFAULT_WORKSPACE": "${user_config.bitbucket_default_workspace}"
+        "CLAUDE_PLUGIN_OPTION_BITBUCKET_DEFAULT_WORKSPACE": "${user_config.bitbucket_default_workspace}",
+        "CLAUDE_PLUGIN_OPTION_BITBUCKET_MCP_SKILLS": "off"
       }
     }
   },
