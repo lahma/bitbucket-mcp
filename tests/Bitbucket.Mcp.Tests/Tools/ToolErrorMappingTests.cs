@@ -181,6 +181,54 @@ public class ToolErrorMappingTests
         }
     }
 
+    /// <summary>
+    /// The Pipelines service applies <c>fields=</c> to its error body: asked for named fields only,
+    /// it answers a failure with <c>{}</c>, and keeps the envelope only when the list names
+    /// <c>error</c> (verified live on 2026-11-28). The stub answers the way Bitbucket does, so the
+    /// detail reaches the caller only if the request asked for it.
+    /// </summary>
+    [Test]
+    public async Task APipelineNotFoundQuotesBitbucketsReasonDespiteTheFieldsFilter()
+    {
+        using var handler = new StubHttpMessageHandler();
+        handler.Enqueue(request =>
+        {
+            var fields = System.Web.HttpUtility.ParseQueryString(request.RequestUri!.Query)["fields"] ?? string.Empty;
+
+            return StubHttpMessageHandler.CreateResponse(
+                HttpStatusCode.NotFound,
+                fields.Split(',').Contains("error")
+                    ? """{"error": {"message": "Not found", "detail": "Pipeline with build number '42' not found in repository {6ec8c11c-ea5b-4d6c-8f97-93c357bd8e39}", "data": {"key": "result-service.pipeline-id.not-found", "arguments": {"uuid": "42"}}}}"""
+                    : "{}");
+        });
+
+        using var client = ToolTestHost.CreateClient(handler);
+
+        var exception = await Expect.ThrowsAsync<McpException>(() => PipelineReadTools.GetPipelineAsync(
+            client, ToolTestHost.CreateOptions(), Repository, "42", Workspace, cancellationToken: TestContext.CurrentContext.CancellationToken));
+
+        Assert.That(exception.Message, Does.Contain("\nBitbucket said: Not found Pipeline with build number '42' not found in repository"));
+    }
+
+    /// <summary>
+    /// A body that is only <c>{}</c> says nothing, so it leaves no "Bitbucket said:" line, where it
+    /// used to print the braces.
+    /// </summary>
+    [Test]
+    public async Task AnEmptyErrorBodyLeavesNoBitbucketSaidLine()
+    {
+        using var handler = new StubHttpMessageHandler();
+        handler.Enqueue(HttpStatusCode.NotFound, "{}");
+
+        using var client = ToolTestHost.CreateClient(handler);
+
+        var exception = await Expect.ThrowsAsync<McpException>(() => PipelineReadTools.GetPipelineAsync(
+            client, ToolTestHost.CreateOptions(), Repository, "42", Workspace, cancellationToken: TestContext.CurrentContext.CancellationToken));
+
+        Assert.That(exception.Message, Does.StartWith("Bitbucket has no such resource (404 Not Found).\nThis call looked for pipeline 42 in acme/widgets."));
+        Assert.That(exception.Message, Does.Not.Contain("Bitbucket said"));
+    }
+
     private static Task CallPipelineTool(string tool, BitbucketApiClient client)
     {
         var options = ToolTestHost.CreateOptions();

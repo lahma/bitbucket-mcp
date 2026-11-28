@@ -600,7 +600,9 @@ internal static class ToolErrors
 
         var collapsed = string.Join(' ', rawBody.Split((char[]?) null, StringSplitOptions.RemoveEmptyEntries));
 
-        if (collapsed.Length == 0 || collapsed.StartsWith('<'))
+        // An empty object is what a fields= filter leaves of an error body it stripped: it says
+        // nothing, and "Bitbucket said: {}" is worse than no line at all.
+        if (collapsed.Length == 0 || collapsed.StartsWith('<') || collapsed is "{}" or "{ }")
         {
             return null;
         }

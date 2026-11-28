@@ -529,6 +529,10 @@ reflection or by scanning the source tree. Do not delete one to make a change pa
   mentions `values.` is a paginated response, and an inclusive `fields=` list that omits `next`
   makes Bitbucket return page one with no continuation link — pagination then stops after one
   page, silently, and only against a repository large enough to have a second one.
+- **Every field set names `error`.** The Pipelines and code-insights services apply `fields=` to
+  their error bodies too, so a failure answers `{}` and Bitbucket's reason ("Pipeline with build
+  number '42' not found") never reaches the caller. `error` keeps the envelope and adds nothing to a
+  success (verified live 2026-11-28), so it is on every set, whichever service answers it.
 - **The tool inventory matches the design table.** A reflection test walks `[McpServerTool]`
   methods and asserts the full set of names, and each tool's `ReadOnly` / `Destructive` /
   `Idempotent` / `OpenWorld` flags, against *Tool table* above — plus a `[Description]` on every

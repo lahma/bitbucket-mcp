@@ -10,5 +10,5 @@
     }
   ],
   "size": 5,
-  "next": "https://api.bitbucket.org/2.0/repositories/atlassian/aws-s3-deploy/diffstat/1bdbb7dbe014..fdd0efb?topic=false&pagelen=1&fields=next%2Csize%2Cvalues.status%2Cvalues.lines_added%2Cvalues.lines_removed%2Cvalues.old.path%2Cvalues.new.path&page=2"
+  "next": "https://api.bitbucket.org/2.0/repositories/atlassian/aws-s3-deploy/diffstat/1bdbb7dbe014..fdd0efb?topic=false&pagelen=1&fields=next%2Csize%2Cvalues.status%2Cvalues.lines_added%2Cvalues.lines_removed%2Cvalues.old.path%2Cvalues.new.path%2Cerror&page=2"
 }
