@@ -57,6 +57,9 @@ internal sealed class BitbucketApiClient : IDisposable
     /// </summary>
     private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(100);
 
+    /// <summary>The length of a full SHA-1 commit hash, the only form a pipelines filter matches.</summary>
+    private const int FullCommitHashLength = 40;
+
     /// <summary>Bitbucket's hard ceiling on <c>pagelen</c>.</summary>
     private const int MaxPageSize = 100;
 
@@ -646,6 +649,7 @@ internal sealed class BitbucketApiClient : IDisposable
     /// <c>200</c> and an empty page rather than an error.
     /// </remarks>
     /// <exception cref="InvalidCursorException"><paramref name="cursor"/> did not decode to an API URL.</exception>
+    /// <exception cref="UnknownCommitException">The repository has no commit <paramref name="commit"/>.</exception>
     internal async Task<Page<PipelineDto>> ListPipelinesAsync(
         string workspace,
         string repositorySlug,
@@ -656,6 +660,12 @@ internal sealed class BitbucketApiClient : IDisposable
         string? cursor = null,
         CancellationToken cancellationToken = default)
     {
+        // A cursor carries the filter of the page that made it, the full hash included.
+        if (cursor is null && commit is not null)
+        {
+            commit = await ResolveCommitAsync(workspace, repositorySlug, commit, cancellationToken).ConfigureAwait(false);
+        }
+
         var url = cursor is not null
             ? WithFields(DecodeCursor(cursor), FieldSets.Pipelines)
             : BitbucketRequestBuilder.Repository(workspace, repositorySlug)
@@ -670,6 +680,51 @@ internal sealed class BitbucketApiClient : IDisposable
 
         return await GetPageAsync(url, BitbucketWireJsonContext.Default.PipelinePage, cancellationToken)
             .ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The full hash of <paramref name="commit"/>, which may be abbreviated, as a filter on a
+    /// repository's pipelines needs it.
+    /// </summary>
+    /// <remarks>
+    /// Bitbucket matches <c>target.commit.hash</c> against the full 40 characters only: a run on
+    /// <c>4cede84a72c6b3f6…</c> is found by that hash and by nothing shorter, and the shorter
+    /// filter answers an empty page rather than an error (verified live on 2026-11-28). The
+    /// pull-request API hands out 12-character hashes, so a commit taken from a pull request has to
+    /// be expanded before it can filter anything. <c>GET /commit/{hash}</c> expands it; a full hash
+    /// costs no request.
+    /// </remarks>
+    /// <exception cref="UnknownCommitException">The repository has no commit by that hash.</exception>
+    internal async Task<string> ResolveCommitAsync(
+        string workspace,
+        string repositorySlug,
+        string commit,
+        CancellationToken cancellationToken = default)
+    {
+        if (commit.Length == FullCommitHashLength)
+        {
+            return commit;
+        }
+
+        var url = BitbucketRequestBuilder.Repository(workspace, repositorySlug)
+            .Segment("commit")
+            .Segment(commit)
+            .Query("fields", FieldSets.Commit)
+            .Build();
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+
+        try
+        {
+            var resolved = await SendJsonAsync(request, BitbucketWireJsonContext.Default.CommitRefDto, cancellationToken)
+                .ConfigureAwait(false);
+
+            return resolved.Hash ?? commit;
+        }
+        catch (BitbucketApiException ex) when (ex.StatusCode == HttpStatusCode.NotFound)
+        {
+            throw new UnknownCommitException(commit, ex);
+        }
     }
 
     /// <summary>Reads one pipeline run, addressed by UUID or by build number.</summary>
@@ -783,6 +838,12 @@ internal sealed class BitbucketApiClient : IDisposable
 
         var id = pipeline;
         PipelineDto? lastRun = null;
+
+        // Expanded once, before the first look, so that no look spends a request on it.
+        if (id is null && commit is not null)
+        {
+            commit = await ResolveCommitAsync(workspace, repositorySlug, commit, cancellationToken).ConfigureAwait(false);
+        }
 
         for (var attempt = 0; ; attempt++)
         {

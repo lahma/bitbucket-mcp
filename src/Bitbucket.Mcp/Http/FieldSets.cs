@@ -79,6 +79,12 @@ internal static class FieldSets
     internal const string MergeBase = "hash,error";
 
     /// <summary>
+    /// <c>GET /commit/{hash}</c> — fills <c>CommitRefDto</c> with the full hash of a commit named by
+    /// an abbreviated one. Not paginated, so no <c>next</c>.
+    /// </summary>
+    internal const string Commit = "hash,error";
+
+    /// <summary>
     /// <c>GET /pullrequests/{id}/comments</c> — fills <c>CommentDto</c>. <c>deleted</c> is
     /// requested because deleted comments are still returned and have to be filtered out.
     /// </summary>

@@ -964,6 +964,144 @@ public sealed class PipelineToolTests
         Assert.That(clock.Delays, Is.Empty);
     }
 
+    /// <summary>The 12 characters getPullRequest reports as sourceCommit, which is how pull requests spell it.</summary>
+    private const string ShortCommit = "cbdb1c937854";
+
+    /// <summary>
+    /// A Bitbucket that filters pipelines the way the live one does: by the full hash only, a
+    /// shorter one answering an empty page (verified 2026-11-28). It expands <see cref="ShortCommit"/>
+    /// at <c>/commit/{hash}</c>, and has no other commit.
+    /// </summary>
+    /// <param name="runs">The page a full-hash filter answers.</param>
+    /// <param name="emptyLooks">How many full-hash filters answer an empty page first, as right after a push.</param>
+    private static StubHttpMessageHandler FiltersByFullHashOnly(string runs, int emptyLooks = 0)
+    {
+        var lists = 0;
+
+        return new()
+        {
+            Fallback = request =>
+            {
+                var path = request.RequestUri!.AbsolutePath;
+
+                if (path.EndsWith($"/commit/{ShortCommit}", StringComparison.Ordinal))
+                {
+                    return StubHttpMessageHandler.CreateResponse(HttpStatusCode.OK, $$"""{"hash": "{{PipelineFixtures.Commit}}"}""");
+                }
+
+                if (path.Contains("/commit/", StringComparison.Ordinal))
+                {
+                    return StubHttpMessageHandler.CreateResponse(
+                        HttpStatusCode.NotFound,
+                        """{"type": "error", "error": {"message": "Commit not found", "data": {"shas": ["deadbeefdead"]}}}""");
+                }
+
+                if (path.EndsWith("/steps", StringComparison.Ordinal))
+                {
+                    return StubHttpMessageHandler.CreateResponse(HttpStatusCode.OK, PipelineFixtures.StepPage);
+                }
+
+                if (path.EndsWith("/pipelines", StringComparison.Ordinal))
+                {
+                    var filter = System.Web.HttpUtility.ParseQueryString(request.RequestUri.Query)["target.commit.hash"];
+
+                    var found = filter == PipelineFixtures.Commit && Interlocked.Increment(ref lists) > emptyLooks;
+
+                    return StubHttpMessageHandler.CreateResponse(HttpStatusCode.OK, found ? runs : PipelineFixtures.EmptyPipelinePage);
+                }
+
+                return StubHttpMessageHandler.CreateResponse(HttpStatusCode.OK, PipelineFixtures.Pipeline);
+            },
+        };
+    }
+
+    /// <summary>
+    /// The 12-character hash a pull request reports finds its runs: it is expanded first, because
+    /// Bitbucket's filter matches the full hash only.
+    /// </summary>
+    [Test]
+    public async Task AShortCommitIsExpandedBeforeItFiltersThePipelines()
+    {
+        using var handler = FiltersByFullHashOnly(PipelineFixtures.PipelinePage);
+        using var client = ToolTestHost.CreateClient(handler);
+
+        var result = await PipelineReadTools.ListPipelinesAsync(
+            client, ToolTestHost.CreateOptions(), Repository, Workspace, commit: ShortCommit,
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        Assert.That(result.Pipelines, Is.Not.Empty);
+
+        var requests = handler.Requests;
+        Assert.That(requests.Count, Is.EqualTo(2));
+        Assert.That(RequestUrl.Path(requests[0].Uri), Is.EqualTo($"/2.0/repositories/acme/widgets/commit/{ShortCommit}"));
+        Assert.That(RequestUrl.QueryValue(requests[0].Uri, "fields"), Is.EqualTo(FieldSets.Commit));
+        Assert.That(RequestUrl.QueryValue(requests[1].Uri, "target.commit.hash"), Is.EqualTo(PipelineFixtures.Commit));
+    }
+
+    /// <summary>A full hash is already what the filter wants, and costs no request of its own.</summary>
+    [Test]
+    public async Task AFullCommitFiltersThePipelinesWithoutBeingExpanded()
+    {
+        using var handler = FiltersByFullHashOnly(PipelineFixtures.PipelinePage);
+        using var client = ToolTestHost.CreateClient(handler);
+
+        var result = await PipelineReadTools.ListPipelinesAsync(
+            client, ToolTestHost.CreateOptions(), Repository, Workspace, commit: PipelineFixtures.Commit,
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        Assert.That(result.Pipelines, Is.Not.Empty);
+        Assert.That(RequestUrl.Path(Expect.Single(handler.Requests).Uri), Is.EqualTo("/2.0/repositories/acme/widgets/pipelines"));
+    }
+
+    /// <summary>
+    /// A wait by a short commit finds the run, and expands the hash once, not once per look. Before,
+    /// every look filtered by the short hash and found nothing, though the run had finished.
+    /// </summary>
+    [Test]
+    public async Task AWaitByAShortCommitExpandsItOnceAndFindsTheRun()
+    {
+        using var handler = FiltersByFullHashOnly(PipelineFixtures.PageOf(PipelineFixtures.Pipeline), emptyLooks: 2);
+        var clock = new ManualTimeProvider();
+        using var client = ToolTestHost.CreateClient(handler, timeProvider: clock);
+
+        var result = await PipelineReadTools.WaitForPipelineAsync(
+            client, ToolTestHost.CreateOptions(), Repository, Workspace, commit: ShortCommit,
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        Assert.That(result.State, Is.EqualTo("FAILED"));
+        Assert.That(result.CommitHash, Is.EqualTo(PipelineFixtures.Commit));
+        Assert.That(handler.Requests.Count(request => request.Uri!.AbsolutePath.Contains("/commit/", StringComparison.Ordinal)), Is.EqualTo(1));
+
+        // Three looks, the first two before the run appears, each filtering by the full hash.
+        var looks = handler.Requests.Where(request => request.Uri!.AbsolutePath.EndsWith("/pipelines", StringComparison.Ordinal)).ToList();
+        Assert.That(looks.Count, Is.EqualTo(3));
+        Assert.That(looks.Select(look => RequestUrl.QueryValue(look.Uri, "target.commit.hash")), Is.All.EqualTo(PipelineFixtures.Commit));
+        Assert.That(clock.Delays.Count, Is.EqualTo(2));
+    }
+
+    /// <summary>
+    /// A hash the repository does not have is a wrong hash, not a run that has not started: the wait
+    /// does not spend its budget on it, and neither tool reads as an empty answer.
+    /// </summary>
+    [TestCase("listPipelines")]
+    [TestCase("waitForPipeline")]
+    public async Task AnUnknownShortCommitIsReportedAsAnUnknownCommit(string tool)
+    {
+        using var handler = FiltersByFullHashOnly(PipelineFixtures.PipelinePage);
+        var clock = new ManualTimeProvider();
+        using var client = ToolTestHost.CreateClient(handler, timeProvider: clock);
+        var token = TestContext.CurrentContext.CancellationToken;
+
+        var exception = await Expect.ThrowsAsync<McpException>(() => tool == "listPipelines"
+            ? PipelineReadTools.ListPipelinesAsync(client, ToolTestHost.CreateOptions(), Repository, Workspace, commit: "deadbeefdead", cancellationToken: token)
+            : PipelineReadTools.WaitForPipelineAsync(client, ToolTestHost.CreateOptions(), Repository, Workspace, commit: "deadbeefdead", cancellationToken: token));
+
+        Assert.That(exception.Message, Does.StartWith("Commit deadbeefdead is not in acme/widgets (404 Not Found).\nBitbucket said: Commit not found\n"));
+        Assert.That(exception.Message, Does.Not.Contain("No pipeline run has appeared"));
+        Assert.That(Expect.Single(handler.Requests).Uri!.AbsolutePath, Does.EndWith("/commit/deadbeefdead"));
+        Assert.That(clock.Delays, Is.Empty);
+    }
+
     /// <summary>
     /// Right after a push a commit has no run yet. The wait looks for one until it appears, then
     /// follows that run — by its uuid, so a newer run cannot change what is being waited for.
