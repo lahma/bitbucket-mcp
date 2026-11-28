@@ -7,6 +7,7 @@ using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Xml.Linq;
 
@@ -72,11 +73,19 @@ partial class Build
     const string PackageBaseAddressResource = "PackageBaseAddress/3.0.0";
 
     /// <summary>
-    /// How long <c>PublishMcpRegistry</c> waits for nuget.org to serve the version just pushed - its README
-    /// and every package. For 1.4.0 the README took about six minutes and the last native package about
-    /// fourteen; sonarqube-mcp has seen 25. This leaves room for a slow day.
+    /// How long nuget.org is waited for to serve a version: by <c>PublishMcpRegistry</c>, its README and
+    /// every package; by <c>Publish</c>, a package whose push it did not answer with a success. For 1.4.0
+    /// the README took about six minutes and the last native package about fourteen; sonarqube-mcp has
+    /// seen 25. This leaves room for a slow day.
     /// </summary>
     static readonly TimeSpan NuGetIndexTimeout = TimeSpan.FromMinutes(45);
+
+    /// <summary>
+    /// The line <c>dotnet nuget push</c> writes for each answer to its PUT: the status code's name, the
+    /// URL and the time it took, as in <c>  Created https://www.nuget.org/api/v2/package/ 355ms</c>. The
+    /// name is <see cref="HttpStatusCode"/>'s, so unlike the sentences around it, it is never localized.
+    /// </summary>
+    static readonly Regex PushStatusLine = new(@"^\s*(?<status>[A-Za-z]+) https?://\S+ \d+ms\s*$", RegexOptions.CultureInvariant);
 
     /// <summary>
     /// How long <c>CollectRuntimePackages</c> waits for the release legs to upload their packages. A leg
@@ -127,9 +136,11 @@ partial class Build
         XDocument.Load(ServerProject).Descendants(name).Select(x => x.Value).SingleOrDefault()
             .NotNull($"{ServerProject} declares no <{name}>");
 
+    /// <summary>The pointer package's id for a null runtime, else the id of that runtime's package.</summary>
+    string PackageIdFor(string runtime) => runtime == null ? PackageId : $"{PackageId}.{runtime}";
+
     /// <summary>The pointer package for a null runtime, else the package for that runtime.</summary>
-    AbsolutePath PackageFile(string runtime) =>
-        PackagesDirectory / (runtime == null ? $"{PackageId}.{Version}.nupkg" : $"{PackageId}.{runtime}.{Version}.nupkg");
+    AbsolutePath PackageFile(string runtime) => PackagesDirectory / $"{PackageIdFor(runtime)}.{Version}.nupkg";
 
     Target Pack => _ => _
         .Description("Packs the pointer tool package and the framework-dependent 'any' fallback into " +
@@ -281,28 +292,33 @@ partial class Build
         {
             AssertPublishContext();
 
-            var runtimePackages = NativeRuntimes.Append("any").Select(PackageFile).ToList();
-            var pointer = PackageFile(null);
+            // The runtime packages; the pointer is the null runtime.
+            var runtimes = NativeRuntimes.Append("any").ToList();
 
-            foreach (var package in runtimePackages.Append(pointer))
+            foreach (var runtime in runtimes.Append(null))
             {
-                Assert.True(package.FileExists(),
-                    $"Refusing to publish an incomplete set: '{package.Name}' is missing from '{PackagesDirectory}'.");
+                Assert.True(PackageFile(runtime).FileExists(),
+                    $"Refusing to publish an incomplete set: '{PackageFile(runtime).Name}' is missing from '{PackagesDirectory}'.");
             }
 
             // Minted here rather than in an earlier target or job: the key lives 15-60 minutes and
             // one OIDC token mints exactly one key.
             var apiKey = GetTrustedPublishingApiKey();
 
+            using var client = new HttpClient();
+            client.DefaultRequestHeaders.UserAgent.ParseAdd(BuildUserAgent);
+
             // The CLI resolves the pointer first and the package for the user's runtime second, so a
             // pointer that is live before its packages is an install that fails. Every runtime package
-            // therefore goes first, the pointer only once all of them went through, and the first
-            // failure stops the push. --skip-duplicate is what makes re-running a half-finished push safe.
-            PushPackages(runtimePackages, apiKey);
-            PushPackages([pointer], apiKey);
+            // therefore goes first, the pointer only once all of them are on nuget.org, and the first
+            // failure stops the push.
+            var notPushed = PushPackages(client, runtimes, apiKey);
+            notPushed.AddRange(PushPackages(client, [null], apiKey));
 
             ReportSummary(_ => _
-                .AddPair("Pushed", (runtimePackages.Count + 1).ToString())
+                .AddPair("Pushed", (runtimes.Count + 1 - notPushed.Count).ToString())
+                .AddPairWhenValueNotNull("Already on nuget.org",
+                    notPushed.Count == 0 ? null : string.Join(", ", notPushed.Select(x => x ?? "pointer")))
                 .AddPair("Version", Version));
         });
 
@@ -344,7 +360,12 @@ partial class Build
             var deadline = DateTimeOffset.UtcNow + NuGetIndexTimeout;
 
             WaitForPackageReadme(client, serviceIndex, deadline, packageId, serverName);
-            WaitForPackagesServed(client, serviceIndex, deadline);
+            WaitForPackagesServed(
+                client,
+                serviceIndex,
+                deadline,
+                NativeRuntimes.Append("any").Append(null).Select(PackageIdFor),
+                "The packages are pushed; re-run the job once it does.");
 
             var registryToken = client
                 .CreateRequest(HttpMethod.Post, $"{McpRegistryUrl}/v0/auth/github-oidc")
@@ -435,19 +456,26 @@ partial class Build
     }
 
     /// <summary>
-    /// Polls until nuget.org serves every package of this version - each RID package, the fallback and
-    /// the pointer - from the address <c>dnx</c> downloads them from. nuget.org validates and indexes each
+    /// Polls until nuget.org serves this version of every named package from the address <c>dnx</c>
+    /// downloads it from: for the registry, each RID package, the fallback and the pointer; for a push
+    /// nuget.org did not answer with a success, that package. nuget.org validates and indexes each
     /// package on its own, and the native ones, at 6-7 MB, come last.
     /// </summary>
-    void WaitForPackagesServed(HttpClient client, JsonNode serviceIndex, DateTimeOffset deadline)
+    /// <param name="client">The client nuget.org is asked with.</param>
+    /// <param name="serviceIndex">nuget.org's service index, which names the download address.</param>
+    /// <param name="deadline">When to give up.</param>
+    /// <param name="packageIds">The ids whose package of this version has to be served.</param>
+    /// <param name="whenNotServed">What the failure at the deadline says to do.</param>
+    void WaitForPackagesServed(
+        HttpClient client,
+        JsonNode serviceIndex,
+        DateTimeOffset deadline,
+        IEnumerable<string> packageIds,
+        string whenNotServed)
     {
         var baseAddress = ServiceResource(serviceIndex, PackageBaseAddressResource).TrimEnd('/');
         var version = Version.ToLowerInvariant();
-        var pending = NativeRuntimes.Append("any")
-            .Select(x => $"{PackageId}.{x}")
-            .Append(PackageId)
-            .Select(x => x.ToLowerInvariant())
-            .ToList();
+        var pending = packageIds.Select(x => x.ToLowerInvariant()).ToList();
 
         while (true)
         {
@@ -465,7 +493,7 @@ partial class Build
 
             Assert.True(DateTimeOffset.UtcNow < deadline,
                 $"nuget.org still did not serve {string.Join(", ", pending)} {Version} after {NuGetIndexTimeout.TotalMinutes:0} " +
-                "minutes. The packages are pushed; re-run the job once it does.");
+                $"minutes. {whenNotServed}");
 
             Log.Information("Waiting for nuget.org to serve {Packages} {Version}", string.Join(", ", pending), Version);
             Thread.Sleep(PollInterval);
@@ -479,14 +507,72 @@ partial class Build
             .NotNull($"nuget.org's service index has no {type}")!["@id"]!
             .GetValue<string>();
 
-    void PushPackages(IReadOnlyCollection<AbsolutePath> packages, string apiKey) =>
-        DotNetNuGetPush(_ => _
+    /// <summary>
+    /// Pushes the package of each runtime in turn (the null runtime is the pointer), stopping at the
+    /// first failure, and returns the runtimes whose push nuget.org did not answer with a success, once
+    /// it serves every one of them.
+    /// </summary>
+    /// <remarks>
+    /// <c>--skip-duplicate</c> is what makes re-running a half-finished push safe, and it skips every
+    /// <c>409</c>: the one for a version nuget.org already has, and the one for an id under another
+    /// owner's reserved prefix, which nuget.org never takes. The push exits 0 for both and writes the same
+    /// "already exists" line; only the reason phrase tells them apart, and the push drops it (sonarqube-mcp
+    /// probed it on SDK 10.0.404). So a package counts as pushed only on its own <c>Created</c> or
+    /// <c>Accepted</c> line, the two answers the push protocol calls a success, and any other is held to
+    /// nuget.org serving that version, which a refused package never is.
+    /// </remarks>
+    List<string> PushPackages(HttpClient client, IReadOnlyCollection<string> runtimes, string apiKey)
+    {
+        var notPushed = new List<(string Runtime, string Answer)>();
+
+        foreach (var runtime in runtimes)
+        {
+            var output = DotNetNuGetPush(_ => _
                 .SetSource(NuGetSource)
                 .SetApiKey(apiKey)
                 .EnableSkipDuplicate()
-                .CombineWith(packages, (_, v) => _.SetTargetPath(v)),
-            degreeOfParallelism: 1,
-            completeOnFailure: false);
+                .SetTargetPath(PackageFile(runtime)));
+
+            // The last answer is the one that counts: a PUT that failed and was retried has several.
+            var answer = output
+                .Select(x => PushStatusLine.Match(x.Text))
+                .LastOrDefault(x => x.Success)?
+                .Groups["status"].Value;
+
+            if (answer is nameof(HttpStatusCode.Created) or nameof(HttpStatusCode.Accepted))
+            {
+                Log.Information("nuget.org took {Package} ({Answer})", PackageFile(runtime).Name, answer);
+                continue;
+            }
+
+            Log.Warning("nuget.org answered the push of {Package} with {Answer}, not a success; checking that it serves {Id} {Version}",
+                PackageFile(runtime).Name, answer ?? "no status line", PackageIdFor(runtime), Version);
+            notPushed.Add((runtime, answer));
+        }
+
+        if (notPushed.Count > 0)
+        {
+            var serviceIndex = JsonNode.Parse(client.GetStringAsync(NuGetSource).GetAwaiter().GetResult())!;
+
+            WaitForPackagesServed(
+                client,
+                serviceIndex,
+                DateTimeOffset.UtcNow + NuGetIndexTimeout,
+                notPushed.Select(x => PackageIdFor(x.Runtime)),
+                $"Its push was answered with {string.Join(", ", notPushed.Select(x => x.Answer ?? "no status line").Distinct())}, " +
+                "not a success (201 or 202). --skip-duplicate skips every 409, and nuget.org answers 409 both for a " +
+                "version it already has and for an id under another owner's reserved prefix, which it never takes. If " +
+                "an earlier run pushed this package and nuget.org is still validating it, re-run Publish once it is " +
+                "served; otherwise nuget.org refused it, and the pointer was not pushed.");
+
+            foreach (var (runtime, _) in notPushed)
+            {
+                Log.Information("nuget.org already serves {Id} {Version}", PackageIdFor(runtime), Version);
+            }
+        }
+
+        return notPushed.Select(x => x.Runtime).ToList();
+    }
 
     /// <summary>Unpacks a package into a folder of its own under artifacts/package-check.</summary>
     AbsolutePath ExtractPackage(AbsolutePath package)

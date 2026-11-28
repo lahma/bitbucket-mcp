@@ -726,8 +726,15 @@ all five `tool-package-<rid>` artifacts and downloads them — `actions: read` i
 `GITHUB_TOKEN` read another workflow's artifacts. It fails as soon as that run completes without
 one: re-run the failed `release.yml` jobs, then this one; `--skip-duplicate` makes a half-finished
 push safe to repeat. The RID packages go to nuget.org first, `any` last among them, and the pointer
-only after all of them, stopping at the first failure. Rehearse the collection before a tag against
-a dry run:
+only after all of them, stopping at the first failure. One `dotnet nuget push` runs per package, and
+a package counts as pushed only when that push's last status line reads `Created` or `Accepted`.
+`--skip-duplicate` skips every `409`, and nuget.org answers `409` both for a version it already has
+and for an id under another owner's reserved prefix, which it never takes; the push exits 0 for
+both, with the same "already exists" line (probed on SDK 10.0.404 against a local feed, 2026-11-28).
+Any other answer is held to nuget.org serving that version, 45 minutes at most, before the pointer
+goes out, so a refused RID package stops the push instead of leaving a pointer to nothing. The
+summary names what was pushed and what was already there. Rehearse the collection before a tag
+against a dry run:
 
 ```powershell
 gh workflow run release.yml --ref <branch>         # then, once its legs are green:
