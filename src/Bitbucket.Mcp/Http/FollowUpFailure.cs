@@ -34,9 +34,17 @@ internal static class FollowUpFailure
         BitbucketApiException api => (int) api.StatusCode >= 500
             || api.StatusCode is HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests,
         OperationCanceledException { InnerException: TimeoutException } => !cancellationToken.IsCancellationRequested,
-        HttpRequestException => true,
-        _ => false,
+        _ => IsNetworkFailure(exception),
     };
+
+    /// <summary>
+    /// Whether the network failed the request between this server and Bitbucket, rather than
+    /// Bitbucket answering it: a name that did not resolve, a connection refused or reset, TLS, a
+    /// proxy. <see cref="RetryHandler"/> retries both types, so one that reaches a caller outlasted
+    /// the retries, or broke while an answer's body was arriving, which nothing retries.
+    /// </summary>
+    internal static bool IsNetworkFailure(Exception exception) =>
+        exception is HttpRequestException or IOException;
 
     /// <summary>
     /// Whether an extra the caller asked for beside the answer may be given up: any transient

@@ -772,6 +772,12 @@ client already retries 429/408/502/503/504 with exponential backoff and honours 
 and otherwise says to wait about a minute. Ask for smaller pages, and fetch diffs per file rather
 than per pull request.
 
+**"Bitbucket could not be reached".** The network failed the request, after the retries: a name
+that did not resolve, a refused or reset connection, TLS, or a proxy. The error quotes what the
+connection said. Check that the machine reaches `api.bitbucket.org`, and `bitbucket.org` for a
+sign-in. The server goes through the proxy `HTTPS_PROXY` names, with `NO_PROXY` exempting hosts, as
+set in the environment the MCP client launches it with.
+
 **Port 33418 is already in use.** Set `BITBUCKET_OAUTH_CALLBACK_PORT` to a free port **and**
 change the consumer's registered callback URL to match — Bitbucket compares the redirect URI as a
 string. `bitbucket-mcp status` prints the URL the server will use, which is the one to register.

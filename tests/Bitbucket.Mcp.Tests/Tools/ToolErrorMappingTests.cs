@@ -198,6 +198,50 @@ public class ToolErrorMappingTests
     }
 
     /// <summary>
+    /// A network failure that outlasts the retries says what the transport said and where to look,
+    /// the network and the proxy settings, rather than reading as a bug in this server.
+    /// </summary>
+    [Test]
+    public async Task ANetworkFailureNamesTheNetworkAndTheProxySettings()
+    {
+        using var handler = new StubHttpMessageHandler();
+        handler.Fallback = _ => throw new HttpRequestException("No such host is known. (api.bitbucket.org:443)");
+
+        // The retries back off between attempts, so the clock is a fake one.
+        using var client = ToolTestHost.CreateClient(handler, timeProvider: new ManualTimeProvider());
+
+        var exception = await Expect.ThrowsAsync<McpException>(() =>
+            PullRequestReadTools.GetPullRequestAsync(
+                client,
+                ToolTestHost.CreateOptions(),
+                Repository,
+                42,
+                Workspace,
+                TestContext.CurrentContext.CancellationToken));
+
+        Assert.That(handler.Requests.Count, Is.EqualTo(RetryHandler.MaxAttempts));
+        Assert.That(exception.Message, Does.StartWith("Bitbucket could not be reached: No such host is known. (api.bitbucket.org:443)\n"));
+        Assert.That(exception.Message, Does.Contain("HTTPS_PROXY"));
+        Assert.That(exception.Message, Does.Not.Contain("Unexpected error"));
+        Assert.That(exception.InnerException, Is.InstanceOf<HttpRequestException>());
+    }
+
+    /// <summary>A TLS failure's own message points at its inner one, so the message quotes both.</summary>
+    [Test]
+    public void ANetworkFailureQuotesTheInnerReasonItsOwnMessagePointsAt()
+    {
+        var tls = new HttpRequestException(
+            "The SSL connection could not be established, see inner exception.",
+            new IOException("The remote certificate was rejected by the provided RemoteCertificateValidationCallback."));
+
+        var exception = ToolErrors.ToMcpException(tls, new ToolCallContext("getPullRequest", Workspace, Repository, 42));
+
+        Assert.That(exception.Message, Does.StartWith(
+            "Bitbucket could not be reached: The SSL connection could not be established, see inner exception. " +
+            "The remote certificate was rejected by the provided RemoteCertificateValidationCallback.\n"));
+    }
+
+    /// <summary>
     /// A 403 has three plausible causes and the message has to name all three, because only the
     /// first is fixable by changing scopes: a missing scope (read and write do not imply each
     /// other), an API token sent as Bearer rather than Basic, or an account without write access.
