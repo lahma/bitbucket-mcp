@@ -462,6 +462,95 @@ public sealed class LogReducerTests
         Assert.That(excerpt.Text, Does.Contain("[line cut: the last 37 of 103 characters shown]"));
     }
 
+    /// <summary>
+    /// A search holds no more of a line than it reads, however long the line is: a build step that
+    /// echoes a minified bundle prints one line of many megabytes. The line is read in part, and the
+    /// result says which part was searched. The stream answers every read at once, so the whole
+    /// search runs on this thread and the thread's allocation counter measures it.
+    /// </summary>
+    [Test]
+    public void SearchHoldsNoMoreOfALineThanItReads()
+    {
+        const long LongLine = 20L * 1024 * 1024;
+        using var stream = new GeneratedLog(LongLine, "\nERROR boom\n");
+
+        var allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
+
+        var search = LogReducer.SearchAsync(
+            stream, "error", contextLines: 2, maxLines: 100, maxChars: 40_000, totalBytes: null,
+            TestContext.CurrentContext.CancellationToken);
+
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
+
+        Assert.That(search.IsCompletedSuccessfully, Is.True, "The search did not finish on this thread, so the measure is not its own.");
+
+        var excerpt = search.Result;
+
+        TestContext.Out.WriteLine($"The search allocated {allocated:N0} bytes.");
+
+        // A line of 20 Mi characters is 40 MiB as a string; reading it whole costs far more.
+        Assert.That(allocated, Is.LessThan(16L * 1024 * 1024));
+        Assert.That(excerpt.MatchCount, Is.EqualTo(1));
+        Assert.That(excerpt.Text, Does.Contain("ERROR boom"));
+        Assert.That(excerpt.Text, Does.Contain(
+            "... [1 line longer than 1,048,576 characters was searched in the first 1,048,576 characters only]"));
+        Assert.That(excerpt.TotalBytes, Is.EqualTo(LongLine + 1 + "ERROR boom".Length + 1));
+        Assert.That(excerpt.Truncated, Is.True);
+    }
+
+    /// <summary>
+    /// A match inside the part of a long line that is read is still found, cut around the hit, and
+    /// its marker gives the whole length of the line, not the length that was read.
+    /// </summary>
+    [Test]
+    public async Task SearchFindsAMatchInsideThePartOfALongLineItReads()
+    {
+        var longLine = new string('x', 1000) + "ERROR deep" + new string('y', LogReducer.SearchedLineLength * 2);
+        using var stream = Stream(longLine + "\n");
+
+        var excerpt = await LogReducer.SearchAsync(
+            stream, "error", contextLines: 0, maxLines: 100, maxChars: 40, totalBytes: null,
+            TestContext.CurrentContext.CancellationToken);
+
+        Assert.That(excerpt.MatchCount, Is.EqualTo(1));
+        Assert.That(excerpt.Text, Does.Contain("ERROR deep"));
+        Assert.That(excerpt.Text, Does.Contain($"[line cut: 39 of {longLine.Length:N0} characters shown, around the match]"));
+        Assert.That(excerpt.Text, Does.Not.Contain("searched in the first"));
+    }
+
+    /// <summary>
+    /// What a search cannot see in a long line, it does not claim is absent: the no-match marker
+    /// says it covers the part searched.
+    /// </summary>
+    [Test]
+    public async Task SearchDoesNotClaimAMatchBeyondWhatItReadIsAbsent()
+    {
+        var longLine = new string('x', LogReducer.SearchedLineLength + 10) + "ERROR late";
+        using var stream = Stream(longLine + "\nquiet\n");
+
+        var excerpt = await LogReducer.SearchAsync(
+            stream, "error", contextLines: 0, maxLines: 100, maxChars: 40_000, totalBytes: null,
+            TestContext.CurrentContext.CancellationToken);
+
+        Assert.That(excerpt.MatchCount, Is.Zero);
+        Assert.That(excerpt.Text, Does.Contain("[no line of this step's log contains \"error\" in the part searched]"));
+        Assert.That(excerpt.Text, Does.Contain("1 line longer than 1,048,576 characters was searched in the first"));
+    }
+
+    /// <summary>A search splits lines where <c>ReadLineAsync</c> did: at LF, at CR, and once at CRLF.</summary>
+    [Test]
+    public async Task SearchEndsALineAtLfCrAndCrlf()
+    {
+        using var stream = Stream("a ERROR 1\nb ERROR 2\rc ERROR 3\r\nd ERROR 4");
+
+        var excerpt = await LogReducer.SearchAsync(
+            stream, "error", contextLines: 0, maxLines: 100, maxChars: NoCharacterBudget, totalBytes: null,
+            TestContext.CurrentContext.CancellationToken);
+
+        Assert.That(excerpt.MatchCount, Is.EqualTo(4));
+        Assert.That(excerpt.Text, Is.EqualTo("a ERROR 1\nb ERROR 2\nc ERROR 3\nd ERROR 4\n"));
+    }
+
     /// <summary>"line 00\n" to "line NN\n", eight characters a line.</summary>
     private static string NumberedLines(int count)
     {
@@ -476,4 +565,59 @@ public sealed class LogReducerTests
     }
 
     private static MemoryStream Stream(string content) => new(Encoding.UTF8.GetBytes(content));
+
+    /// <summary>
+    /// A log of <c>x</c> repeated a given number of times and then a suffix, made as it is read, so
+    /// that the test holds none of it, and answering every read at once.
+    /// </summary>
+    private sealed class GeneratedLog(long repeated, string suffix) : Stream
+    {
+        private readonly byte[] _suffix = Encoding.UTF8.GetBytes(suffix);
+        private long _position;
+
+        public override bool CanRead => true;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => false;
+
+        public override long Length => repeated + _suffix.Length;
+
+        public override long Position
+        {
+            get => _position;
+            set => throw new NotSupportedException();
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
+
+        public override int Read(Span<byte> buffer)
+        {
+            var written = 0;
+
+            while (written < buffer.Length && _position < Length)
+            {
+                buffer[written++] = _position < repeated ? (byte) 'x' : _suffix[_position - repeated];
+                _position++;
+            }
+
+            return written;
+        }
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
+            ValueTask.FromResult(Read(buffer.Span));
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+            Task.FromResult(Read(buffer.AsSpan(offset, count)));
+
+        public override void Flush()
+        {
+        }
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
 }
