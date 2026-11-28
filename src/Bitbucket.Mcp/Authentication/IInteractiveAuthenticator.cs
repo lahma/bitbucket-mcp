@@ -1,16 +1,17 @@
 namespace Bitbucket.Mcp.Authentication;
 
 /// <summary>
-/// Runs the interactive half of the OAuth browser flow: open the authorization URL, wait on a
-/// loopback callback, and come back with the authorization code.
+/// Runs the interactive half of the OAuth browser flow: get the authorization URL in front of the
+/// user, wait on a loopback callback, and come back with the authorization code.
 /// </summary>
 /// <remarks>
 /// <para>
 /// The split is deliberate. Everything that touches the token endpoint or the token cache stays in
 /// <see cref="OAuthCredentialProvider"/>, so there is exactly one place where a single-use refresh
 /// token can be spent or persisted. An implementation of this interface owns only the parts that
-/// need a user and a machine with a browser: the listener, the <c>state</c> round-trip, and
-/// launching the browser.
+/// need a user and a machine with a browser: the listener, the <c>state</c> round-trip, and the
+/// link itself — shown by the tool call's MCP client when it can, a browser launched otherwise
+/// (D29).
 /// </para>
 /// <para>
 /// The caller bounds the wait with <c>BITBUCKET_MCP_AUTH_TIMEOUT_SECONDS</c> and its own
@@ -41,8 +42,8 @@ internal interface IInteractiveAuthenticator
     /// not complete in time.
     /// </param>
     /// <exception cref="AuthenticationRequiredException">
-    /// The flow could not be started or did not complete — no browser, a <c>state</c> mismatch, or
-    /// an error redirect from the authorization server.
+    /// The flow could not be started or did not complete — no browser, a link the user declined in
+    /// the client, a <c>state</c> mismatch, or an error redirect from the authorization server.
     /// </exception>
     /// <exception cref="OperationCanceledException">
     /// <paramref name="cancellationToken"/> fired before the callback arrived.

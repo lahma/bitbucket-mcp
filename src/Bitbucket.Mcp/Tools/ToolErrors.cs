@@ -243,6 +243,11 @@ internal static class ToolErrors
             "The Bitbucket sign-in did not complete — the browser callback never arrived, or it failed " +
             "verification.",
 
+        AuthenticationRequiredReason.SignInDeclined =>
+            "The Bitbucket sign-in was declined: the MCP client offered the sign-in link and it was turned " +
+            "down or dismissed, so this call did not reach Bitbucket. Ask the user before calling again — " +
+            "every call that needs a sign-in offers the link again.",
+
         _ => "Bitbucket authentication is required.",
     };
 

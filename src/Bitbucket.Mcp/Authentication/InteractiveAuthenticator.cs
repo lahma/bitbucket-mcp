@@ -7,17 +7,27 @@ using Bitbucket.Mcp.Configuration;
 
 using Microsoft.Extensions.Logging;
 
+using ModelContextProtocol;
+
 namespace Bitbucket.Mcp.Authentication;
 
 /// <summary>
 /// The real browser flow: build the authorization URL, put a loopback listener behind its redirect
-/// URI, open a browser at it, and wait for Bitbucket to send the authorization code back.
+/// URI, get the URL in front of the user, and wait for Bitbucket to send the authorization code back.
 /// </summary>
 /// <remarks>
 /// <para>
 /// The order matters and is the whole reason this class exists rather than two calls at a call site:
-/// the listener is bound <em>before</em> the browser is launched. A fast redirect landing on a port
+/// the listener is bound <em>before</em> the URL goes anywhere. A fast redirect landing on a port
 /// nobody has bound yet is a connection-refused page and a wasted authorization code.
+/// </para>
+/// <para>
+/// Who opens the URL depends on where the sign-in was started (D29). Inside a tool call whose MCP
+/// client declared URL-mode elicitation, the client is asked to show it, and the server opens no
+/// browser of its own — the user would otherwise face two prompts for one sign-in, and the client's
+/// is the one they are looking at. Everywhere else — a client without URL mode, a client that fails
+/// the request, <c>bitbucket-mcp login</c> — the server launches the browser itself and logs the URL
+/// to stderr, as it always has. Either way the browser comes back to the same listener.
 /// </para>
 /// <para>
 /// Nothing here exchanges or stores a token. This produces an authorization code and the redirect
@@ -40,6 +50,7 @@ internal sealed class InteractiveAuthenticator : IInteractiveAuthenticator
     private readonly ILoggerFactory _loggerFactory;
     private readonly ILogger _logger;
     private readonly Func<string, ILogger, bool> _openBrowser;
+    private readonly Func<IUrlElicitor?> _currentClient;
 
     /// <param name="options">Consumer key, callback host and port, and the no-browser flag.</param>
     /// <param name="loggerFactory">Source of loggers. Everything they write goes to stderr.</param>
@@ -47,10 +58,16 @@ internal sealed class InteractiveAuthenticator : IInteractiveAuthenticator
     /// How to open a URL, defaulting to <see cref="BrowserLauncher.TryOpen"/>. A seam, so the flow
     /// can be driven end to end in a test without a desktop session.
     /// </param>
+    /// <param name="currentClient">
+    /// The MCP client of the current tool call, when it can show a URL; defaulting to
+    /// <see cref="ClientUrlElicitor.ForCurrentToolCall"/>. Asked once per sign-in, at the moment the
+    /// sign-in starts, because it is the call in progress that decides.
+    /// </param>
     internal InteractiveAuthenticator(
         BitbucketMcpOptions options,
         ILoggerFactory loggerFactory,
-        Func<string, ILogger, bool>? openBrowser = null)
+        Func<string, ILogger, bool>? openBrowser = null,
+        Func<IUrlElicitor?>? currentClient = null)
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(loggerFactory);
@@ -59,6 +76,7 @@ internal sealed class InteractiveAuthenticator : IInteractiveAuthenticator
         _loggerFactory = loggerFactory;
         _logger = loggerFactory.CreateLogger<InteractiveAuthenticator>();
         _openBrowser = openBrowser ?? BrowserLauncher.TryOpen;
+        _currentClient = currentClient ?? ClientUrlElicitor.ForCurrentToolCall;
     }
 
     /// <inheritdoc />
@@ -113,22 +131,21 @@ internal sealed class InteractiveAuthenticator : IInteractiveAuthenticator
                 ex);
         }
 
-        // Both branches name the URL, and both go to stderr: the console logger is what writes
-        // there, and nothing outside Cli/ may touch Console at all (AGENTS.md rule 3) because in
-        // server mode a stray write to the wrong stream corrupts the protocol channel.
-        if (_openBrowser(authorizeUrl, _logger))
+        var elicitationId = Guid.NewGuid().ToString("N");
+        var showingClient = await ShowInClientAsync(_currentClient(), elicitationId, authorizeUrl, redirectUri, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (showingClient is null)
         {
-            if (_logger.IsEnabled(LogLevel.Information))
-            {
-                _logger.LogInformation("Waiting for the Bitbucket authorization callback on {RedirectUri}. If no browser appeared, open this URL to authorize: {AuthorizeUrl}", redirectUri, authorizeUrl);
-            }
-        }
-        else
-        {
-            _logger.LogWarning("No browser could be opened. Open this URL to authorize: {AuthorizeUrl} (the callback is expected on {RedirectUri})", authorizeUrl, redirectUri);
+            OpenBrowser(authorizeUrl, redirectUri);
         }
 
         var callback = await listener.WaitForCallbackAsync(state, cancellationToken).ConfigureAwait(false);
+
+        if (showingClient is not null)
+        {
+            await TellClientCompletedAsync(showingClient, elicitationId, cancellationToken).ConfigureAwait(false);
+        }
 
         if (callback.Error is { Length: > 0 } error)
         {
@@ -151,6 +168,112 @@ internal sealed class InteractiveAuthenticator : IInteractiveAuthenticator
         }
 
         return new InteractiveAuthorizationResult(code, redirectUri);
+    }
+
+    /// <summary>
+    /// Asks the call's client, if it can show a URL, to show the authorization URL. Returns the
+    /// client when the user accepted — it opens the URL — and <see langword="null"/> when there is no
+    /// such client or it could not show the URL, so that the browser is opened instead.
+    /// </summary>
+    /// <exception cref="AuthenticationRequiredException">
+    /// The user declined or dismissed the link. Waiting out the timeout for a callback that will not
+    /// come would only turn an answer into a hang, and opening a browser behind it would overrule it.
+    /// The URL is not attached: the listener closes with this exception, so it would lead nowhere.
+    /// </exception>
+    private async ValueTask<IUrlElicitor?> ShowInClientAsync(
+        IUrlElicitor? client,
+        string elicitationId,
+        string authorizeUrl,
+        string redirectUri,
+        CancellationToken cancellationToken)
+    {
+        if (client is null)
+        {
+            return null;
+        }
+
+        UrlElicitationAnswer answer;
+
+        try
+        {
+            answer = await client
+                .ElicitAsync(elicitationId, authorizeUrl, SignInLinkMessage(_options.OAuthCallbackPort), cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is McpException or InvalidOperationException)
+        {
+            _logger.LogWarning("The MCP client could not show the sign-in link ({Reason}); opening a browser instead.", ex.Message);
+            return null;
+        }
+
+        if (answer is not UrlElicitationAnswer.Accepted)
+        {
+            var what = answer is UrlElicitationAnswer.Declined ? "declined" : "dismissed";
+
+            throw new AuthenticationRequiredException(
+                AuthenticationRequiredReason.SignInDeclined,
+                message: $"The Bitbucket sign-in link was {what} in the MCP client, so the sign-in was not started.");
+        }
+
+        if (_logger.IsEnabled(LogLevel.Information))
+        {
+            _logger.LogInformation("Waiting for the Bitbucket authorization callback on {RedirectUri}. The MCP client was asked to open this URL to authorize: {AuthorizeUrl}", redirectUri, authorizeUrl);
+        }
+
+        return client;
+    }
+
+    /// <summary>
+    /// The text the client shows beside the link: what it is, and that the browser comes back here.
+    /// </summary>
+    /// <remarks>
+    /// No URL in it, the redirect URI included: the elicitation spec keeps the URL in its own field,
+    /// where the client vets and displays it, so a second one in the prose would be the very
+    /// confusion that rule exists to prevent. The port is what a user needs, should a firewall or a
+    /// second sign-in in another window be holding it.
+    /// </remarks>
+    private static string SignInLinkMessage(int callbackPort) =>
+        "Sign in to Bitbucket so that bitbucket-mcp can make this call. The link opens Bitbucket's page for "
+        + "authorizing your OAuth consumer; once you grant access, Bitbucket sends your browser back to "
+        + $"bitbucket-mcp on this computer (local port {callbackPort.ToString(CultureInfo.InvariantCulture)}), "
+        + "and the call carries on by itself.";
+
+    /// <summary>
+    /// Tells the client its prompt is done with — best effort, because the authorization code is
+    /// already in hand and losing the notification costs nothing worse than a prompt left open.
+    /// </summary>
+    private async ValueTask TellClientCompletedAsync(IUrlElicitor client, string elicitationId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await client.CompleteAsync(elicitationId, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is McpException or InvalidOperationException)
+        {
+            if (_logger.IsEnabled(LogLevel.Debug))
+            {
+                _logger.LogDebug(ex, "Could not tell the MCP client that the sign-in link is done with.");
+            }
+        }
+    }
+
+    /// <summary>Today's path: launch a browser, and name the URL on stderr whether or not that worked.</summary>
+    private void OpenBrowser(string authorizeUrl, string redirectUri)
+    {
+        // Both branches name the URL, and both go to stderr: the console logger is what writes
+        // there, and nothing outside Cli/ may touch Console at all (AGENTS.md rule 3) because in
+        // server mode a stray write to the wrong stream corrupts the protocol channel.
+        if (_openBrowser(authorizeUrl, _logger))
+        {
+            if (_logger.IsEnabled(LogLevel.Information))
+            {
+                _logger.LogInformation("Waiting for the Bitbucket authorization callback on {RedirectUri}. If no browser appeared, open this URL to authorize: {AuthorizeUrl}", redirectUri, authorizeUrl);
+            }
+        }
+        else
+        {
+            _logger.LogWarning("No browser could be opened. Open this URL to authorize: {AuthorizeUrl} (the callback is expected on {RedirectUri})", authorizeUrl, redirectUri);
+        }
     }
 
     /// <summary>

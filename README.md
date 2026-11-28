@@ -232,9 +232,11 @@ single-use refresh tokens are rotated and persisted atomically, serialised acros
 processes. `bitbucket-mcp logout` deletes the cache (it does not revoke the grant at Bitbucket's
 end — delete the consumer for that).
 
-If an MCP client starts the server before anyone has signed in, the first tool call opens the
-browser itself and blocks up to `BITBUCKET_MCP_AUTH_TIMEOUT_SECONDS`. Running `login` up front is
-what keeps that from happening mid-conversation.
+If an MCP client starts the server before anyone has signed in, the first tool call starts the
+sign-in itself and blocks up to `BITBUCKET_MCP_AUTH_TIMEOUT_SECONDS`. A client that supports URL
+elicitation — Claude Code does — shows Bitbucket's sign-in link in its own window and opens it once
+you agree; with any other client the server opens the browser. Running `login` up front is what
+keeps that from happening mid-conversation.
 
 #### Can't see OAuth consumers?
 
@@ -397,7 +399,7 @@ to report it — stdout is the protocol channel).
 | `BITBUCKET_OAUTH_CALLBACK_PORT` | `33418` | Port in the redirect URI, 1–65535. Must match the consumer's registered callback URL. |
 | `BITBUCKET_DEFAULT_WORKSPACE` | — | Default for the `workspace` tool parameter. The URL slug, not the display name. |
 | `BITBUCKET_MCP_TOKEN_FILE` | per-OS (see [Security](#security)) | Full path of the OAuth token cache file, overriding the per-OS default. |
-| `BITBUCKET_MCP_NO_BROWSER` | `0` | `1` never launches a browser; the authorize URL is logged instead. Accepts `1/true/yes/on` and `0/false/no/off`. |
+| `BITBUCKET_MCP_NO_BROWSER` | `0` | `1` turns the interactive sign-in off: no browser is launched and no sign-in link is offered to the client, and a call that needs a sign-in fails with what to do instead. Accepts `1/true/yes/on` and `0/false/no/off`. |
 | `BITBUCKET_MCP_AUTH_TIMEOUT_SECONDS` | `180` | Bound, in seconds (1–3600), on a browser sign-in started from inside a tool call. |
 | `BITBUCKET_MCP_LOG_LEVEL` | `Information` | Minimum level for the stderr logger: `Trace`, `Debug`, `Information`, `Warning`, `Error`, `Critical`, `None`. |
 | `BITBUCKET_MCP_MAX_LINES_PER_FILE` | `400` | Diff lines returned per file before truncation (1–100000). Overridable per call with `maxLinesPerFile`. |
@@ -700,8 +702,18 @@ than per pull request.
 change the consumer's registered callback URL to match — Bitbucket compares the redirect URI as a
 string. `bitbucket-mcp status` prints the URL the server will use, which is the one to register.
 
-**The browser does not open.** The authorize URL is written to stderr; open it manually and the
-listener still picks up the callback. On a headless or remote machine set
+**The sign-in link in the client.** When a tool call needs a sign-in and the client supports URL
+elicitation (Claude Code does), the client shows Bitbucket's authorization link and opens it once
+you agree; the server opens no browser of its own. After you grant access, Bitbucket sends the
+browser back to the callback URL `status` prints — a listener on this machine — and the call carries
+on. Declining or dismissing the link fails the call at once with "The Bitbucket sign-in was
+declined", and nothing reaches Bitbucket: call again to be offered the link again, or run
+`bitbucket-mcp login`. If the link opens but the call still times out, the browser did not reach
+the listener: the port is taken (the entry above), or the browser runs on another machine (below).
+
+**The browser does not open.** With a client that does not show the link itself, the server opens
+the browser and writes the authorize URL to stderr; open it manually and the listener still picks
+up the callback. On a headless or remote machine set
 `BITBUCKET_MCP_NO_BROWSER=1` so the server stops trying, and authenticate with
 `BITBUCKET_ACCESS_TOKEN` instead — or run `bitbucket-mcp login` on a machine with a browser and
 copy the token cache over (it is portable except on Windows, where it is encrypted to the user
@@ -744,7 +756,8 @@ stderr; MCP clients usually surface it in a server log pane.
 - **The OAuth callback is CSRF-protected.** The `state` parameter is 128 bits from the CSPRNG and
   is compared in constant time; anything can connect to a loopback port, and the state value is
   what distinguishes Bitbucket's redirect from a local process guessing at one. The listener binds
-  before the browser is launched, caps the request it reads, and ignores stray connections.
+  before the link goes to the client or the browser, caps the request it reads, and ignores stray
+  connections.
 
 - **Pagination cursors are validated against SSRF.** A cursor arrives as a tool argument from a
   model whose context is full of attacker-influenced text (pull request descriptions, comments,

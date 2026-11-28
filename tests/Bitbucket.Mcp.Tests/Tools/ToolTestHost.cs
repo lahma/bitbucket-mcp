@@ -464,7 +464,23 @@ internal sealed class InMemoryServer : IAsyncDisposable
     /// <summary>Starts a server whose Bitbucket client talks to <paramref name="handler"/>.</summary>
     /// <param name="handler">The stub transport behind the server's Bitbucket client.</param>
     /// <param name="options">The server's options; <see cref="ToolTestHost.CreateOptions"/> when omitted.</param>
-    internal static async Task<InMemoryServer> StartAsync(StubHttpMessageHandler handler, BitbucketMcpOptions? options = null)
+    internal static Task<InMemoryServer> StartAsync(StubHttpMessageHandler handler, BitbucketMcpOptions? options = null) =>
+        StartAsync(() => ToolTestHost.CreateClient(handler), options);
+
+    /// <summary>Starts a server with a Bitbucket client of the test's own, and a client of its own choosing.</summary>
+    /// <param name="createApiClient">
+    /// Builds the server's Bitbucket client, and with it the credential the server authenticates
+    /// with. The server owns it and disposes it.
+    /// </param>
+    /// <param name="options">The server's options; <see cref="ToolTestHost.CreateOptions"/> when omitted.</param>
+    /// <param name="clientOptions">
+    /// The client's protocol revision, capabilities and handlers; the SDK's defaults when omitted —
+    /// the latest revision, and no capability beyond what a handler implies.
+    /// </param>
+    internal static async Task<InMemoryServer> StartAsync(
+        Func<BitbucketApiClient> createApiClient,
+        BitbucketMcpOptions? options = null,
+        McpClientOptions? clientOptions = null)
     {
         var clientToServer = new Pipe();
         var serverToClient = new Pipe();
@@ -472,7 +488,7 @@ internal sealed class InMemoryServer : IAsyncDisposable
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton(options ?? ToolTestHost.CreateOptions());
-        services.AddSingleton(_ => ToolTestHost.CreateClient(handler));
+        services.AddSingleton(_ => createApiClient());
         services
             .AddMcpServer()
             .WithStreamServerTransport(clientToServer.Reader.AsStream(), serverToClient.Writer.AsStream())
@@ -484,6 +500,7 @@ internal sealed class InMemoryServer : IAsyncDisposable
 
         var client = await McpClient.CreateAsync(
             new StreamClientTransport(clientToServer.Writer.AsStream(), serverToClient.Reader.AsStream(), NullLoggerFactory.Instance),
+            clientOptions,
             cancellationToken: TestContext.CurrentContext.CancellationToken);
 
         return new InMemoryServer(provider, stop, running, client);
