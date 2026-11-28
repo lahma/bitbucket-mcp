@@ -152,6 +152,13 @@ internal static class FieldSets
     /// The same shape as <see cref="Tasks"/> without the <c>values.</c> prefix; the two describe one
     /// DTO and have to be kept in step.
     /// </remarks>
+    internal const string Task =
+        "id,state,created_on,updated_on," +
+        "content.raw," +
+        "creator.display_name,creator.uuid,creator.nickname," +
+        "resolved_by.display_name,resolved_by.uuid,resolved_by.nickname," +
+        "comment.id";
+
     /// <summary>
     /// <c>GET /pipelines</c> — fills <see cref="Models.PipelineDto"/>.
     /// </summary>
@@ -215,11 +222,4 @@ internal static class FieldSets
         "next,size," +
         "values.uuid,values.path,values.line,values.summary,values.details," +
         "values.annotation_type,values.result,values.severity,values.link";
-
-    internal const string Task =
-        "id,state,created_on,updated_on," +
-        "content.raw," +
-        "creator.display_name,creator.uuid,creator.nickname," +
-        "resolved_by.display_name,resolved_by.uuid,resolved_by.nickname," +
-        "comment.id";
 }

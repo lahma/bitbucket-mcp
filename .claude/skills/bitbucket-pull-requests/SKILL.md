@@ -116,7 +116,11 @@ usually unnecessary.
 3. `getPipeline` on that run. It returns the steps and `failedStepUuid` in one call. **Read the
    failing step's `errorMessage` before going further**: "the step timed out", "the image could not
    be pulled" and their kind are the whole answer, and reading a log to rediscover them wastes a
-   large fraction of the context budget.
+   large fraction of the context budget. When the failed step runs tests, pass
+   `includeTestReport=true`. Its counts say whether the tests are what failed. When some did,
+   search the step's log with `pattern` set to the test framework's failure line (`FAIL`,
+   `FAILED`, `Tests run:`) rather than reading it from the end. When every test passed, the step
+   broke somewhere else.
 4. `listCodeInsights` with the run's `commitHash` — often faster than any log, because a linter,
    scanner or test reporter names the file, the line and the message directly. It also needs no
    scope the pull-request tools do not already have, so it works when step 5 answers 403.

@@ -52,7 +52,7 @@ public class ToolSchemaTests
         "repository")]
     [TestCase(
         "getPipeline",
-        "repository,pipeline,workspace",
+        "repository,pipeline,workspace,includeTestReport",
         "repository,pipeline")]
     [TestCase(
         "getPipelineStepLog",

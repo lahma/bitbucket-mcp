@@ -110,6 +110,60 @@ internal static partial class ResultMapper
         };
     }
 
+    /// <summary>
+    /// Adds the failed step's test report to a run: its counts, and a hint that says what they mean
+    /// for where to look next.
+    /// </summary>
+    /// <param name="detail">The run, as <see cref="Pipeline"/> mapped it; it names the failed step.</param>
+    /// <param name="report">The step's report, or <see langword="null"/> when it published none.</param>
+    internal static PipelineDetail WithTestReport(PipelineDetail detail, PipelineTestReportDto? report)
+    {
+        ArgumentNullException.ThrowIfNull(detail);
+
+        var stepName = detail.Steps.FirstOrDefault(step => step.Uuid == detail.FailedStepUuid)?.Name;
+
+        if (report is null)
+        {
+            return detail with
+            {
+                Hint = Append(
+                    detail.Hint,
+                    $"Step '{stepName}' published no test report — Pipelines found no JUnit-style XML in it — "
+                    + "so there are no test counts for it; its log has the answer."),
+            };
+        }
+
+        var failing = report.FailedTestCases.GetValueOrDefault() + report.ErrorTestCases.GetValueOrDefault();
+        var total = report.TestCases.GetValueOrDefault().ToString(CultureInfo.InvariantCulture);
+
+        // The report names no tests a client can rely on (D30), so the hint sends the reader to the
+        // log search, which can: a test framework prints the name of every test it fails.
+        var hint = failing == 0
+            ? $"Every one of the {total} tests in step '{stepName}' passed or was skipped, so it failed "
+              + "outside its tests: read its log."
+            : $"{failing.ToString(CultureInfo.InvariantCulture)} of the {total} tests in step '{stepName}' "
+              + "failed or errored. The report does not name them: find them with getPipelineStepLog and a "
+              + "pattern for the test framework's failure line, such as \"FAIL\", \"FAILED\" or \"Tests run:\".";
+
+        return detail with
+        {
+            TestReport = new PipelineTestReport
+            {
+                StepUuid = detail.FailedStepUuid ?? report.StepUuid,
+                Total = report.TestCases,
+                Passed = report.SuccessfulTestCases,
+                Failed = report.FailedTestCases,
+                Errored = report.ErrorTestCases,
+                Skipped = report.SkippedTestCases,
+            },
+            Hint = Append(detail.Hint, hint),
+        };
+    }
+
+    /// <summary>Joins two hint sentences, either of which may be missing.</summary>
+    private static string Append(string? hint, string sentence) =>
+        hint is { Length: > 0 } ? hint + " " + sentence : sentence;
+
     /// <summary>Maps one step.</summary>
     private static PipelineStepSummary Step(PipelineStepDto dto)
     {
