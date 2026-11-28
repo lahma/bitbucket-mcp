@@ -57,9 +57,9 @@ internal sealed class PipelineReadTools
     public static async Task<PipelineListResult> ListPipelinesAsync(
         BitbucketApiClient client,
         BitbucketMcpOptions options,
-        [Description("Repository slug — the second URL segment of bitbucket.org/{workspace}/{repository}, not the repository's display name.")]
+        [Description(ParameterDescriptions.Repository)]
         string repository,
-        [Description("Workspace slug — the first URL segment of bitbucket.org/{workspace}/{repository}, not the workspace's display name. Optional when BITBUCKET_DEFAULT_WORKSPACE is set.")]
+        [Description(ParameterDescriptions.Workspace)]
         string? workspace = null,
         [Description("Only runs for this branch, without any refs/heads/ prefix. A pull request's sourceBranch is what finds its builds.")]
         string? targetBranch = null,
@@ -69,7 +69,7 @@ internal sealed class PipelineReadTools
         string? status = null,
         [Description("Runs per page, clamped to 1-50. Omit for Bitbucket's default.")]
         int? pageSize = null,
-        [Description("Opaque cursor from a previous response's nextCursor — pass it back verbatim. Omit to start from the first page.")]
+        [Description(ParameterDescriptions.Cursor)]
         string? cursor = null,
         CancellationToken cancellationToken = default)
     {
@@ -117,11 +117,11 @@ internal sealed class PipelineReadTools
     public static async Task<PipelineDetail> GetPipelineAsync(
         BitbucketApiClient client,
         BitbucketMcpOptions options,
-        [Description("Repository slug — the second URL segment of bitbucket.org/{workspace}/{repository}, not the repository's display name.")]
+        [Description(ParameterDescriptions.Repository)]
         string repository,
         [Description("The run to read: a build number as it appears in the pipeline's URL, or a pipeline uuid in braced form. Both come from listPipelines.")]
         string pipeline,
-        [Description("Workspace slug — the first URL segment of bitbucket.org/{workspace}/{repository}, not the workspace's display name. Optional when BITBUCKET_DEFAULT_WORKSPACE is set.")]
+        [Description(ParameterDescriptions.Workspace)]
         string? workspace = null,
         CancellationToken cancellationToken = default)
     {
@@ -162,19 +162,20 @@ internal sealed class PipelineReadTools
         "Pass pattern to search the whole log for a literal substring instead (case-insensitive, not a regular " +
         "expression), with contextLines around each hit; supplying pattern selects search mode on its own, so " +
         "mode never has to be set. Use mode=\"head\" only for a step that died before producing output of its " +
-        "own, such as an image that would not pull. The response is always truncated to maxLines with the cut " +
-        "marked inside the text and reported by truncated — never present a truncated log as the whole log. " +
+        "own, such as an image that would not pull. The response is always truncated to maxLines and a " +
+        "character budget, with the cut marked inside the text and reported by truncated — never present a " +
+        "truncated log as the whole log. " +
         "Ask getPipeline for the failing step's errorMessage first; it often makes this call unnecessary.")]
     public static async Task<PipelineStepLogResult> GetPipelineStepLogAsync(
         BitbucketApiClient client,
         BitbucketMcpOptions options,
-        [Description("Repository slug — the second URL segment of bitbucket.org/{workspace}/{repository}, not the repository's display name.")]
+        [Description(ParameterDescriptions.Repository)]
         string repository,
         [Description("The run the step belongs to: a build number, or a pipeline uuid in braced form.")]
         string pipeline,
         [Description("The step's uuid in braced form, from getPipeline — failedStepUuid is usually the one wanted.")]
         string stepUuid,
-        [Description("Workspace slug — the first URL segment of bitbucket.org/{workspace}/{repository}, not the workspace's display name. Optional when BITBUCKET_DEFAULT_WORKSPACE is set.")]
+        [Description(ParameterDescriptions.Workspace)]
         string? workspace = null,
         [Description("\"tail\" (default) for the end of the log, \"head\" for the start, or \"search\" to keep only matching lines. Omit it: supplying pattern already selects search.")]
         string? mode = null,
@@ -215,6 +216,7 @@ internal sealed class PipelineReadTools
                     pattern?.Trim(),
                     ToolDefaults.ClampContextLines(contextLines),
                     lines,
+                    options.MaxLogChars,
                     // Enough bytes to make the line cap the binding constraint rather than the byte
                     // one, without letting a huge maxLines turn into an unbounded buffer.
                     Math.Min((long) lines * 512, options.MaxLogBytes),
@@ -243,11 +245,11 @@ internal sealed class PipelineReadTools
     public static async Task<CodeInsightsResult> ListCodeInsightsAsync(
         BitbucketApiClient client,
         BitbucketMcpOptions options,
-        [Description("Repository slug — the second URL segment of bitbucket.org/{workspace}/{repository}, not the repository's display name.")]
+        [Description(ParameterDescriptions.Repository)]
         string repository,
         [Description("The commit hash to read reports for — a pull request's sourceCommit, or a pipeline's commitHash.")]
         string commit,
-        [Description("Workspace slug — the first URL segment of bitbucket.org/{workspace}/{repository}, not the workspace's display name. Optional when BITBUCKET_DEFAULT_WORKSPACE is set.")]
+        [Description(ParameterDescriptions.Workspace)]
         string? workspace = null,
         [Description("Read one report's annotations in full, paginated. The reportId comes from a previous call's reports list. Omit to see every report with the failing ones expanded.")]
         string? reportId = null,
@@ -255,7 +257,7 @@ internal sealed class PipelineReadTools
         int? maxAnnotations = null,
         [Description("Annotations per page, clamped to 1-50. Only meaningful with reportId. Omit for Bitbucket's default.")]
         int? pageSize = null,
-        [Description("Opaque cursor from a previous response's nextCursor — pass it back verbatim, together with the same reportId. Omit to start from the first page.")]
+        [Description(ParameterDescriptions.Cursor + " Pass the same reportId with it.")]
         string? cursor = null,
         CancellationToken cancellationToken = default)
     {

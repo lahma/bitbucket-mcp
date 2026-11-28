@@ -25,14 +25,17 @@ namespace Bitbucket.Mcp.Tests.Diffs;
 /// </remarks>
 public sealed class DiffTruncatorTests
 {
+    /// <summary>A character budget no fixture comes near, for the tests about the line budgets.</summary>
+    private const int NoCharacterBudget = int.MaxValue;
+
     [Test]
     public void NullFileListIsRejected() =>
-        Assert.Throws<ArgumentNullException>(() => DiffTruncator.Truncate(null!, 400, 4000));
+        Assert.Throws<ArgumentNullException>(() => DiffTruncator.Truncate(null!, 400, 4000, NoCharacterBudget));
 
     [Test]
     public void EmptyDiffRendersToNothingAtAll()
     {
-        var result = DiffTruncator.Truncate([], 400, 4000);
+        var result = DiffTruncator.Truncate([], 400, 4000, NoCharacterBudget);
 
         Assert.That(result.Text, Is.EqualTo(string.Empty));
         Assert.That(result.Truncated, Is.False);
@@ -47,7 +50,7 @@ public sealed class DiffTruncatorTests
     public void GenerousBudgetsReproduceTheDiffVerbatimWithNoMarkers()
     {
         var raw = DiffFixtures.Read(DiffFixtures.MultiFile);
-        var result = DiffTruncator.Truncate(UnifiedDiffParser.Split(raw), 1000, 10000);
+        var result = DiffTruncator.Truncate(UnifiedDiffParser.Split(raw), 1000, 10000, NoCharacterBudget);
 
         Assert.That(result.Truncated, Is.False);
         Assert.That(result.FilesShown, Is.EqualTo(7));
@@ -70,7 +73,7 @@ public sealed class DiffTruncatorTests
     public void PerFileMarkerTextIsExact()
     {
         var files = DiffFixtures.Split(DiffFixtures.LargeFile);
-        var result = DiffTruncator.Truncate(files, 400, 4000);
+        var result = DiffTruncator.Truncate(files, 400, 4000, NoCharacterBudget);
 
         var file = Expect.Single(result.Files);
 
@@ -97,7 +100,7 @@ public sealed class DiffTruncatorTests
     public void HeadersAreExemptFromTheBudgetAndFromTruncation()
     {
         var calculator = DiffFixtures.Split(DiffFixtures.MultiFile)[1];
-        var result = DiffTruncator.Truncate([calculator], 0, 4000);
+        var result = DiffTruncator.Truncate([calculator], 0, 4000, NoCharacterBudget);
 
         var file = Expect.Single(result.Files);
         var lines = file.Text.Split('\n');
@@ -111,18 +114,119 @@ public sealed class DiffTruncatorTests
         Assert.That(file.LinesTotal, Is.EqualTo(17));
     }
 
+    /// <summary>
+    /// The response budget cut the only file, so no re-run of this tool can show more of it, and the
+    /// marker says so. Suggesting a larger maxLinesPerFile here would send the caller round in a
+    /// loop: the same call, the same 4000 lines, the same suggestion.
+    /// </summary>
     [Test]
     public void GlobalBudgetAlsoCutsInsideAFile()
     {
         // Per-file budget 5000 would fit all 4201 lines; the 4000-line response budget does not.
-        var result = DiffTruncator.Truncate(DiffFixtures.Split(DiffFixtures.LargeFile), 5000, 4000);
+        var result = DiffTruncator.Truncate(DiffFixtures.Split(DiffFixtures.LargeFile), 5000, 4000, NoCharacterBudget);
 
         var file = Expect.Single(result.Files);
 
         Assert.That(file.Truncated, Is.True);
         Assert.That(file.LinesShown, Is.EqualTo(4000));
         Assert.That(result.LinesShown, Is.EqualTo(4000));
-        Assert.That(LastLine(file.Text), Is.EqualTo(ExpectedFileMarker("src/Generated/BigTable.cs", 4000, 4201, 4300)));
+        Assert.That(LastLine(file.Text), Is.EqualTo(ExpectedLimitMarker("src/Generated/BigTable.cs", 4000, 4201, "4000 lines")));
+    }
+
+    /// <summary>
+    /// The character budget is filled line by line and never overshot by a body line: the cut lands
+    /// where the next line would no longer fit. A line costs its length plus its newline, and the
+    /// header is paid for like any other line — the budget is the size of the text.
+    /// </summary>
+    [Test]
+    public void CharacterBudgetCutsAtTheLastLineThatFits()
+    {
+        const int Budget = 2_000;
+        var file = DiffFixtures.Split(DiffFixtures.LargeFile)[0];
+
+        var result = DiffTruncator.Truncate([file], 5000, 5000, Budget);
+
+        var shown = Expect.Single(result.Files);
+        var spent = shown.Text[..shown.Text.LastIndexOf('\n')].Length + 1;
+
+        Assert.That(shown.Truncated, Is.True);
+        Assert.That(shown.LinesShown, Is.GreaterThan(0));
+        Assert.That(spent, Is.LessThanOrEqualTo(Budget));
+        Assert.That(spent + file.Body[shown.LinesShown].Length + 1, Is.GreaterThan(Budget));
+        Assert.That(result.LinesShown, Is.EqualTo(shown.LinesShown));
+    }
+
+    [Test]
+    public void ACharacterBudgetCutInTheOnlyFileSaysARerunShowsNoMore()
+    {
+        var result = DiffTruncator.Truncate(DiffFixtures.Split(DiffFixtures.LargeFile), 5000, 5000, 2_000);
+
+        var file = Expect.Single(result.Files);
+
+        Assert.That(LastLine(file.Text), Is.EqualTo(ExpectedLimitMarker("src/Generated/BigTable.cs", file.LinesShown, 4201, "2000 characters")));
+        Assert.That(CountOccurrences(result.Text, "[truncated:"), Is.EqualTo(1));
+        Assert.That(result.Truncated, Is.True);
+        Assert.That(result.FilesOmittedNotice, Is.Null);
+    }
+
+    /// <summary>
+    /// A file that shared the response with others gets the room back on its own, so its marker
+    /// sends it to a re-run with just its path — the same continuation as a per-file cut.
+    /// </summary>
+    [Test]
+    public void ALaterFileCutByTheCharacterBudgetIsSentToARerunOnItsOwn()
+    {
+        var files = DiffFixtures.Split(DiffFixtures.MultiFile);
+
+        // Room for files[0] and files[1] whole, then files[2]'s header and one of its body lines.
+        var budget = Cost(files[0]) + Cost(files[1]) + Cost(files[2].Header) + files[2].Body[0].Length + 1;
+
+        var result = DiffTruncator.Truncate(files, 100, 4000, budget);
+
+        Assert.That(result.Files[1].Truncated, Is.False);
+        Assert.That(result.Files[2].Truncated, Is.True);
+        Assert.That(result.Files[2].LinesShown, Is.EqualTo(1));
+        Assert.That(LastLine(result.Files[2].Text), Is.EqualTo(ExpectedFileMarker("docs/new notes.md", 1, 5, 100)));
+
+        // Nothing is left for files[3], not even its header.
+        Assert.That(result.FilesShown, Is.EqualTo(3));
+        Assert.That(result.FilesOmittedNotice, Is.EqualTo("… [truncated: 3 of 7 files shown — re-run getPullRequestDiff with mode=\"diffstat\" to list all files, then request specific paths]"));
+    }
+
+    /// <summary>
+    /// Headers are never cut, so a file whose header no longer fits is not started: it is left to
+    /// the files marker whole rather than shown as a header with nothing under it.
+    /// </summary>
+    [Test]
+    public void AFileWhoseHeaderDoesNotFitIsLeftToTheFilesMarker()
+    {
+        var files = DiffFixtures.Split(DiffFixtures.MultiFile);
+        var budget = Cost(files[0]) + Cost(files[1]) + Cost(files[2].Header) - 1;
+
+        var result = DiffTruncator.Truncate(files, 100, 4000, budget);
+
+        Assert.That(result.FilesShown, Is.EqualTo(2));
+        Assert.That(result.Files[1].Truncated, Is.False);
+        Assert.That(result.LinesShown, Is.EqualTo(17));
+        Assert.That(result.FilesOmittedNotice, Is.EqualTo("… [truncated: 2 of 7 files shown — re-run getPullRequestDiff with mode=\"diffstat\" to list all files, then request specific paths]"));
+    }
+
+    /// <summary>
+    /// The first file is always started, whatever the budget: a response with no file in it would
+    /// send the caller back to diffstat, and from there to the same call, for ever.
+    /// </summary>
+    [Test]
+    public void TheFirstFileIsShownEvenWhenItsHeaderAloneIsOverTheCharacterBudget()
+    {
+        var file = DiffFixtures.Split(DiffFixtures.LargeFile)[0];
+
+        var result = DiffTruncator.Truncate([file], 400, 4000, 10);
+
+        var shown = Expect.Single(result.Files);
+
+        Assert.That(shown.Text.Split('\n')[..^1], Is.EqualTo(file.Header.ToArray()));
+        Assert.That(shown.LinesShown, Is.EqualTo(0));
+        Assert.That(LastLine(shown.Text), Is.EqualTo(ExpectedLimitMarker("src/Generated/BigTable.cs", 0, 4201, "10 characters")));
     }
 
     /// <summary>
@@ -136,7 +240,7 @@ public sealed class DiffTruncatorTests
     [Test]
     public void GlobalMarkerTextIsExactWhenFilesAreDroppedEntirely()
     {
-        var result = DiffTruncator.Truncate(DiffFixtures.Split(DiffFixtures.MultiFile), 100, 20);
+        var result = DiffTruncator.Truncate(DiffFixtures.Split(DiffFixtures.MultiFile), 100, 20, NoCharacterBudget);
 
         Assert.That(result.Truncated, Is.True);
         Assert.That(result.FilesShown, Is.EqualTo(3));
@@ -151,7 +255,7 @@ public sealed class DiffTruncatorTests
     [Test]
     public void OnlyTheCutFileCarriesAMarkerAndItCarriesExactlyOne()
     {
-        var result = DiffTruncator.Truncate(DiffFixtures.Split(DiffFixtures.MultiFile), 100, 20);
+        var result = DiffTruncator.Truncate(DiffFixtures.Split(DiffFixtures.MultiFile), 100, 20, NoCharacterBudget);
 
         Assert.That(result.Files[0].Truncated, Is.False); // preamble: no body to cut
         Assert.That(CountOccurrences(result.Files[0].Text, "[truncated:"), Is.EqualTo(0));
@@ -173,7 +277,7 @@ public sealed class DiffTruncatorTests
     [Test]
     public void TextIsTheFileTextsAndTheNoticeJoinedByNewlines()
     {
-        var result = DiffTruncator.Truncate(DiffFixtures.Split(DiffFixtures.MultiFile), 100, 20);
+        var result = DiffTruncator.Truncate(DiffFixtures.Split(DiffFixtures.MultiFile), 100, 20, NoCharacterBudget);
 
         var parts = result.Files.Select(static file => file.Text).ToList();
 
@@ -187,7 +291,7 @@ public sealed class DiffTruncatorTests
     public void BinaryPatchBodyIsTruncatedLikeAnyOtherBody()
     {
         // The "GIT binary patch" line and its 304 followers are body, so the cap reaches them.
-        var result = DiffTruncator.Truncate(DiffFixtures.Split(DiffFixtures.BinaryPatch), 50, 4000);
+        var result = DiffTruncator.Truncate(DiffFixtures.Split(DiffFixtures.BinaryPatch), 50, 4000, NoCharacterBudget);
 
         var file = Expect.Single(result.Files);
 
@@ -200,7 +304,7 @@ public sealed class DiffTruncatorTests
     [Test]
     public void NegativeBudgetsAreTreatedAsZero()
     {
-        var result = DiffTruncator.Truncate(DiffFixtures.Split(DiffFixtures.MultiFile), -5, -5);
+        var result = DiffTruncator.Truncate(DiffFixtures.Split(DiffFixtures.MultiFile), -5, -5, NoCharacterBudget);
 
         Assert.That(result.Truncated, Is.True);
         Assert.That(result.Files, Is.Empty);
@@ -226,7 +330,7 @@ public sealed class DiffTruncatorTests
         int expectedSuggestion)
     {
         var file = DiffFixtures.Split(fixture)[index];
-        var result = DiffTruncator.Truncate([file], 1, 4000);
+        var result = DiffTruncator.Truncate([file], 1, 4000, NoCharacterBudget);
 
         Assert.That(result.Files[0].Path, Is.EqualTo(path));
         Assert.That(result.Files[0].LinesTotal, Is.EqualTo(totalLines));
@@ -237,6 +341,16 @@ public sealed class DiffTruncatorTests
         string.Create(
             CultureInfo.InvariantCulture,
             $"… [truncated: {shown} of {total} lines shown for {path} — re-run getPullRequestDiff with paths=[\"{path}\"] and maxLinesPerFile={suggestion}]");
+
+    private static string ExpectedLimitMarker(string path, int shown, int total, string limit) =>
+        string.Create(
+            CultureInfo.InvariantCulture,
+            $"… [truncated: {shown} of {total} lines shown for {path} — the file is larger than one response holds ({limit}), so a re-run shows no more of it; read the rest in a local checkout with git diff]");
+
+    /// <summary>What a file's lines cost against the character budget: each line and its newline.</summary>
+    private static int Cost(IEnumerable<string> lines) => lines.Sum(static line => line.Length + 1);
+
+    private static int Cost(DiffFile file) => Cost(file.Header) + Cost(file.Body);
 
     private static string LastLine(string text) => text.Split('\n')[^1];
 

@@ -75,13 +75,13 @@ internal sealed class PullRequestWriteTools
     public static async Task<PullRequestDetail> CreatePullRequestAsync(
         BitbucketApiClient client,
         BitbucketMcpOptions options,
-        [Description("Repository slug — the second URL segment of bitbucket.org/{workspace}/{repository}, not the repository's display name.")]
+        [Description(ParameterDescriptions.Repository)]
         string repository,
         [Description("The pull request title.")]
         string title,
         [Description("The branch to merge from, without any refs/heads/ prefix.")]
         string sourceBranch,
-        [Description("Workspace slug — the first URL segment of bitbucket.org/{workspace}/{repository}, not the workspace's display name. Optional when BITBUCKET_DEFAULT_WORKSPACE is set.")]
+        [Description(ParameterDescriptions.Workspace)]
         string? workspace = null,
         [Description("The branch to merge into, without any refs/heads/ prefix. Omit to target the repository's main branch.")]
         string? destinationBranch = null,
@@ -152,11 +152,11 @@ internal sealed class PullRequestWriteTools
     public static async Task<PullRequestDetail> UpdatePullRequestAsync(
         BitbucketApiClient client,
         BitbucketMcpOptions options,
-        [Description("Repository slug — the second URL segment of bitbucket.org/{workspace}/{repository}, not the repository's display name.")]
+        [Description(ParameterDescriptions.Repository)]
         string repository,
-        [Description("The pull request number, as it appears in the pull request's URL.")]
+        [Description(ParameterDescriptions.PullRequestId)]
         int pullRequestId,
-        [Description("Workspace slug — the first URL segment of bitbucket.org/{workspace}/{repository}, not the workspace's display name. Optional when BITBUCKET_DEFAULT_WORKSPACE is set.")]
+        [Description(ParameterDescriptions.Workspace)]
         string? workspace = null,
         [Description("A new title. Omit to keep the current one.")]
         string? title = null,
@@ -232,13 +232,13 @@ internal sealed class PullRequestWriteTools
     public static async Task<CommentResult> AddPullRequestCommentAsync(
         BitbucketApiClient client,
         BitbucketMcpOptions options,
-        [Description("Repository slug — the second URL segment of bitbucket.org/{workspace}/{repository}, not the repository's display name.")]
+        [Description(ParameterDescriptions.Repository)]
         string repository,
-        [Description("The pull request number, as it appears in the pull request's URL.")]
+        [Description(ParameterDescriptions.PullRequestId)]
         int pullRequestId,
         [Description("The comment body, in Bitbucket-flavoured Markdown.")]
         string content,
-        [Description("Workspace slug — the first URL segment of bitbucket.org/{workspace}/{repository}, not the workspace's display name. Optional when BITBUCKET_DEFAULT_WORKSPACE is set.")]
+        [Description(ParameterDescriptions.Workspace)]
         string? workspace = null,
         [Description("The id of the comment to reply to, from getPullRequestComments. Omit to start a new thread.")]
         long? parentCommentId = null,
@@ -336,15 +336,15 @@ internal sealed class PullRequestWriteTools
     public static async Task<CommentResolutionResult> ResolvePullRequestCommentAsync(
         BitbucketApiClient client,
         BitbucketMcpOptions options,
-        [Description("Repository slug — the second URL segment of bitbucket.org/{workspace}/{repository}, not the repository's display name.")]
+        [Description(ParameterDescriptions.Repository)]
         string repository,
-        [Description("The pull request number, as it appears in the pull request's URL.")]
+        [Description(ParameterDescriptions.PullRequestId)]
         int pullRequestId,
         [Description("The comment whose thread to resolve, from getPullRequestComments. Must be a top-level comment — one with no parentId. It does not have to be inline; a comment on the pull request as a whole has a thread too.")]
         long commentId,
         [Description("true resolves the thread, false reopens it.")]
         bool resolved,
-        [Description("Workspace slug — the first URL segment of bitbucket.org/{workspace}/{repository}, not the workspace's display name. Optional when BITBUCKET_DEFAULT_WORKSPACE is set.")]
+        [Description(ParameterDescriptions.Workspace)]
         string? workspace = null,
         CancellationToken cancellationToken = default)
     {
@@ -417,9 +417,9 @@ internal sealed class PullRequestWriteTools
     public static async Task<CommentChangeResult> UpdatePullRequestCommentAsync(
         BitbucketApiClient client,
         BitbucketMcpOptions options,
-        [Description("Repository slug — the second URL segment of bitbucket.org/{workspace}/{repository}, not the repository's display name.")]
+        [Description(ParameterDescriptions.Repository)]
         string repository,
-        [Description("The pull request number, as it appears in the pull request's URL.")]
+        [Description(ParameterDescriptions.PullRequestId)]
         int pullRequestId,
         [Description("The comment to change, from getPullRequestComments or addPullRequestComment.")]
         long commentId,
@@ -427,7 +427,7 @@ internal sealed class PullRequestWriteTools
         string? content = null,
         [Description("true deletes the comment instead of editing it. Pass exactly one of content and delete.")]
         bool? delete = null,
-        [Description("Workspace slug — the first URL segment of bitbucket.org/{workspace}/{repository}, not the workspace's display name. Optional when BITBUCKET_DEFAULT_WORKSPACE is set.")]
+        [Description(ParameterDescriptions.Workspace)]
         string? workspace = null,
         CancellationToken cancellationToken = default)
     {
@@ -490,13 +490,13 @@ internal sealed class PullRequestWriteTools
     public static async Task<PullRequestTask> AddPullRequestTaskAsync(
         BitbucketApiClient client,
         BitbucketMcpOptions options,
-        [Description("Repository slug — the second URL segment of bitbucket.org/{workspace}/{repository}, not the repository's display name.")]
+        [Description(ParameterDescriptions.Repository)]
         string repository,
-        [Description("The pull request number, as it appears in the pull request's URL.")]
+        [Description(ParameterDescriptions.PullRequestId)]
         int pullRequestId,
         [Description("The task text, in Bitbucket-flavoured Markdown. One thing to do, phrased so it can be ticked off.")]
         string content,
-        [Description("Workspace slug — the first URL segment of bitbucket.org/{workspace}/{repository}, not the workspace's display name. Optional when BITBUCKET_DEFAULT_WORKSPACE is set.")]
+        [Description(ParameterDescriptions.Workspace)]
         string? workspace = null,
         [Description("The comment to attach the task to, from getPullRequestComments or addPullRequestComment. Omit for a free-standing task.")]
         long? commentId = null,
@@ -548,13 +548,13 @@ internal sealed class PullRequestWriteTools
     public static async Task<PullRequestTask> UpdatePullRequestTaskAsync(
         BitbucketApiClient client,
         BitbucketMcpOptions options,
-        [Description("Repository slug — the second URL segment of bitbucket.org/{workspace}/{repository}, not the repository's display name.")]
+        [Description(ParameterDescriptions.Repository)]
         string repository,
-        [Description("The pull request number, as it appears in the pull request's URL.")]
+        [Description(ParameterDescriptions.PullRequestId)]
         int pullRequestId,
         [Description("The task to change, from listPullRequestTasks.")]
         long taskId,
-        [Description("Workspace slug — the first URL segment of bitbucket.org/{workspace}/{repository}, not the workspace's display name. Optional when BITBUCKET_DEFAULT_WORKSPACE is set.")]
+        [Description(ParameterDescriptions.Workspace)]
         string? workspace = null,
         [Description("RESOLVED to tick the task off, UNRESOLVED to reopen it. Omit to leave the state alone.")]
         string? state = null,
@@ -611,13 +611,13 @@ internal sealed class PullRequestWriteTools
     public static async Task<ReviewStatusResult> SetPullRequestReviewStatusAsync(
         BitbucketApiClient client,
         BitbucketMcpOptions options,
-        [Description("Repository slug — the second URL segment of bitbucket.org/{workspace}/{repository}, not the repository's display name.")]
+        [Description(ParameterDescriptions.Repository)]
         string repository,
-        [Description("The pull request number, as it appears in the pull request's URL.")]
+        [Description(ParameterDescriptions.PullRequestId)]
         int pullRequestId,
         [Description("The review state to set: APPROVED, CHANGES_REQUESTED or UNAPPROVED (clears both flags).")]
         string status,
-        [Description("Workspace slug — the first URL segment of bitbucket.org/{workspace}/{repository}, not the workspace's display name. Optional when BITBUCKET_DEFAULT_WORKSPACE is set.")]
+        [Description(ParameterDescriptions.Workspace)]
         string? workspace = null,
         [Description("A general comment to post alongside the change, in Bitbucket-flavoured Markdown. Omit to change the state silently.")]
         string? comment = null,
@@ -706,11 +706,11 @@ internal sealed class PullRequestWriteTools
     public static async Task<MergeResult> MergePullRequestAsync(
         BitbucketApiClient client,
         BitbucketMcpOptions options,
-        [Description("Repository slug — the second URL segment of bitbucket.org/{workspace}/{repository}, not the repository's display name.")]
+        [Description(ParameterDescriptions.Repository)]
         string repository,
-        [Description("The pull request number, as it appears in the pull request's URL.")]
+        [Description(ParameterDescriptions.PullRequestId)]
         int pullRequestId,
-        [Description("Workspace slug — the first URL segment of bitbucket.org/{workspace}/{repository}, not the workspace's display name. Optional when BITBUCKET_DEFAULT_WORKSPACE is set.")]
+        [Description(ParameterDescriptions.Workspace)]
         string? workspace = null,
         [Description("How to merge: merge_commit, squash, fast_forward, squash_fast_forward, rebase_fast_forward or rebase_merge. Omit to use the repository's configured default.")]
         string? mergeStrategy = null,
@@ -775,11 +775,11 @@ internal sealed class PullRequestWriteTools
     public static async Task<DeclineResult> DeclinePullRequestAsync(
         BitbucketApiClient client,
         BitbucketMcpOptions options,
-        [Description("Repository slug — the second URL segment of bitbucket.org/{workspace}/{repository}, not the repository's display name.")]
+        [Description(ParameterDescriptions.Repository)]
         string repository,
-        [Description("The pull request number, as it appears in the pull request's URL.")]
+        [Description(ParameterDescriptions.PullRequestId)]
         int pullRequestId,
-        [Description("Workspace slug — the first URL segment of bitbucket.org/{workspace}/{repository}, not the workspace's display name. Optional when BITBUCKET_DEFAULT_WORKSPACE is set.")]
+        [Description(ParameterDescriptions.Workspace)]
         string? workspace = null,
         [Description("Why it is being declined. Sent best effort: Bitbucket documents no request body for this endpoint, so the reason may not be stored.")]
         string? reason = null,

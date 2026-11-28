@@ -177,6 +177,26 @@ public sealed class ConfigurationTests
         Assert.That(options.OAuthCallbackHost, Is.EqualTo(BitbucketMcpOptions.DefaultOAuthCallbackHost));
     }
 
+    /// <summary>
+    /// The character budgets (D27) default to what keeps a result inline in Claude Code, and a
+    /// value outside 1,000–10,000,000 falls back to that default like every other number here.
+    /// </summary>
+    [TestCase("BITBUCKET_MCP_MAX_DIFF_CHARS", null, BitbucketMcpOptions.DefaultMaxDiffChars)]
+    [TestCase("BITBUCKET_MCP_MAX_DIFF_CHARS", "120000", 120_000)]
+    [TestCase("BITBUCKET_MCP_MAX_DIFF_CHARS", "999", BitbucketMcpOptions.DefaultMaxDiffChars)]
+    [TestCase("BITBUCKET_MCP_MAX_DIFF_CHARS", "forty thousand", BitbucketMcpOptions.DefaultMaxDiffChars)]
+    [TestCase("BITBUCKET_MCP_MAX_LOG_CHARS", null, BitbucketMcpOptions.DefaultMaxLogChars)]
+    [TestCase("BITBUCKET_MCP_MAX_LOG_CHARS", "1000", 1_000)]
+    [TestCase("BITBUCKET_MCP_MAX_LOG_CHARS", "10000001", BitbucketMcpOptions.DefaultMaxLogChars)]
+    public void TheCharacterBudgetsAreReadFromTheEnvironment(string name, string? value, int expected)
+    {
+        var options = Read((name, value));
+        var actual = name == "BITBUCKET_MCP_MAX_DIFF_CHARS" ? options.MaxDiffChars : options.MaxLogChars;
+
+        Assert.That(actual, Is.EqualTo(expected));
+        Assert.That(BitbucketMcpOptions.DefaultMaxResultChars, Is.LessThan(50_000));
+    }
+
     private static BitbucketMcpOptions Read(params (string Name, string? Value)[] variables)
     {
         var map = variables.ToDictionary(x => x.Name, x => x.Value, StringComparer.Ordinal);

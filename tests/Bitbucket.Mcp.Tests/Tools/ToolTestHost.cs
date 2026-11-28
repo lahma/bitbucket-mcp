@@ -1,3 +1,4 @@
+using System.IO.Pipelines;
 using System.Net.Http.Headers;
 using System.Reflection;
 using System.Text.Json;
@@ -10,6 +11,8 @@ using Bitbucket.Mcp.Tools;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
+using ModelContextProtocol.Client;
+using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 
 namespace Bitbucket.Mcp.Tests.Tools;
@@ -431,6 +434,92 @@ internal static class ToolFixtures
         "+\n" +
         "     public override string ToString() => $\"Widget({Size})\";\n" +
         " }\n";
+}
+
+/// <summary>
+/// The production tool registration (<see cref="McpServerSetup.WithBitbucketTools"/>) served over
+/// a pair of in-memory pipes, with a real <see cref="McpClient"/> on the other end.
+/// </summary>
+/// <remarks>
+/// What a test sees here is what a client receives: the arguments pass the server's filters, and
+/// the result is the SDK's <see cref="CallToolResult"/>, text block and all — the one place a test
+/// can measure the text a model actually reads.
+/// </remarks>
+internal sealed class InMemoryServer : IAsyncDisposable
+{
+    private readonly ServiceProvider _provider;
+    private readonly CancellationTokenSource _stop;
+    private readonly Task _running;
+
+    private InMemoryServer(ServiceProvider provider, CancellationTokenSource stop, Task running, McpClient client)
+    {
+        _provider = provider;
+        _stop = stop;
+        _running = running;
+        Client = client;
+    }
+
+    internal McpClient Client { get; }
+
+    /// <summary>Starts a server whose Bitbucket client talks to <paramref name="handler"/>.</summary>
+    /// <param name="handler">The stub transport behind the server's Bitbucket client.</param>
+    /// <param name="options">The server's options; <see cref="ToolTestHost.CreateOptions"/> when omitted.</param>
+    internal static async Task<InMemoryServer> StartAsync(StubHttpMessageHandler handler, BitbucketMcpOptions? options = null)
+    {
+        var clientToServer = new Pipe();
+        var serverToClient = new Pipe();
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton(options ?? ToolTestHost.CreateOptions());
+        services.AddSingleton(_ => ToolTestHost.CreateClient(handler));
+        services
+            .AddMcpServer()
+            .WithStreamServerTransport(clientToServer.Reader.AsStream(), serverToClient.Writer.AsStream())
+            .WithBitbucketTools(McpServerSetup.CreateToolSerializerOptions());
+
+        var provider = services.BuildServiceProvider();
+        var stop = new CancellationTokenSource();
+        var running = provider.GetRequiredService<McpServer>().RunAsync(stop.Token);
+
+        var client = await McpClient.CreateAsync(
+            new StreamClientTransport(clientToServer.Writer.AsStream(), serverToClient.Reader.AsStream(), NullLoggerFactory.Instance),
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        return new InMemoryServer(provider, stop, running, client);
+    }
+
+    /// <summary>Calls a tool with arguments written as JSON values, as a client sends them.</summary>
+    internal async Task<CallToolResult> CallAsync(string tool, params (string Name, string Json)[] arguments) =>
+        await Client.CallToolAsync(
+            tool,
+            arguments.ToDictionary(static argument => argument.Name, static argument => (object?) Json(argument.Json), StringComparer.Ordinal),
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+    /// <summary>Parses one JSON value into an element that outlives its document.</summary>
+    internal static JsonElement Json(string json)
+    {
+        using var document = JsonDocument.Parse(json);
+        return document.RootElement.Clone();
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await Client.DisposeAsync();
+        await _stop.CancelAsync();
+
+        try
+        {
+            await _running;
+        }
+        catch (OperationCanceledException)
+        {
+            // The server loop ends by cancellation; that is the normal shutdown.
+        }
+
+        _stop.Dispose();
+        await _provider.DisposeAsync();
+    }
 }
 
 /// <summary>
