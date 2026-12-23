@@ -27,13 +27,14 @@ test.
 | Test | What it holds |
 |---|---|
 | `Http/FieldSetTests` | Every paginated field set names `next`, and every set names `error` |
-| `Tools/ToolInventoryTests` | The tool names, titles and annotations clients receive, and a description on every tool and parameter |
+| `Tools/ToolInventoryTests` | The tool names, titles and annotations clients receive, a description on every tool and parameter, and one row per tool in the test tables, the tool table and `README.md` |
 | `Tools/ToolSchemaTests` | Exact parameter names in order, no injected parameter in a schema, camelCase and described properties, `nextCursor` on paginated results, the resolver order of D6 |
 | `Tools/NoStdoutWritesTest` | No console access outside `Cli/` (hard rule 3) |
 | `AgentSkillTests` | The skill names every tool, and only tools that exist; its frontmatter meets the Agent Skills spec |
 | `Tools/ServedSkillTests` | The skill served over MCP is the repository's file, byte for byte (D26) |
 | `PluginManifestTests` | The plugin manifest: version and `dnx` pin equal to `CHANGELOG.md`, a skill path that resolves, credentials wired as D22 says |
 | `McpServerManifestTests` | `.mcp/server.json` carries `CHANGELOG.md`'s version and the project's package id, and `README.md` the registry's ownership marker |
+| `VersionPinTests` | `README.md`'s package pins and archive name, and `VersionPrefix`, equal `CHANGELOG.md`'s version |
 | `ToolPackageTests` | The project's `ToolPackageRuntimeIdentifiers` and `release.yml`'s matrix name the same runtimes, and each leg uploads the artifact `publish.yml` collects (D17) |
 | `Tools/TaskExecutionTests`, `Tools/TaskToolTests` | Only the two waiting tools may run as tasks, and the tool knows when it does (D28) |
 
