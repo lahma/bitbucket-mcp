@@ -40,7 +40,6 @@ public class PluginManifestTests
     private const string MarketplacePath = ".claude-plugin/marketplace.json";
     private const string PluginPath = ".claude-plugin/plugin.json";
     private const string ServerManifestPath = ".mcp/server.json";
-    private const string ChangelogPath = "CHANGELOG.md";
 
     /// <summary>The NuGet package `dnx` is told to run — the same id `.mcp/server.json` identifies.</summary>
     private const string PackageId = "bitbucket-mcp";
@@ -99,7 +98,7 @@ public class PluginManifestTests
 
         using var plugin = Read(root, PluginPath);
 
-        Assert.That(plugin.RootElement.GetProperty("version").GetString(), Is.EqualTo(ReadChangelogVersion(root)));
+        Assert.That(plugin.RootElement.GetProperty("version").GetString(), Is.EqualTo(RepositoryRoot.ChangelogVersion()));
     }
 
     /// <summary>
@@ -111,7 +110,7 @@ public class PluginManifestTests
     public void TheBundledServerIsPinnedToThatSameVersion()
     {
         var root = RepositoryRoot.FullPath;
-        var version = ReadChangelogVersion(root);
+        var version = RepositoryRoot.ChangelogVersion();
 
         using var plugin = Read(root, PluginPath);
 
@@ -279,14 +278,5 @@ public class PluginManifestTests
 
         Assert.That(servers, Has.Exactly(1).Items);
         return servers[0].Value;
-    }
-
-    /// <summary>The version authority: <c>CHANGELOG.md</c>'s first line is a <c># version</c> header.</summary>
-    private static string ReadChangelogVersion(string root)
-    {
-        var first = File.ReadLines(Path.Combine(root, ChangelogPath)).First().Trim();
-
-        Assert.That(first, Does.StartWith("# "));
-        return first[2..].Trim();
     }
 }

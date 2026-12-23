@@ -12,15 +12,10 @@ and a nuget.org outage or a policy mismatch must not hold up the GitHub Release.
 
 ## Making a release
 
-1. Open a pull request titled `Release x.y.z` that sets the version everywhere it is written:
-   - `CHANGELOG.md`: a new top section, written from the bodies of the pull requests since the last tag.
-   - `.mcp/server.json`: `version`, and the package's `version`.
-   - `.claude-plugin/plugin.json`: `version`, and the `dnx` pin.
-   - `Directory.Build.props`: `VersionPrefix`, the fallback of a build without Fallout.
-   - `README.md`: every `bitbucket-mcp@x.y.z` pin and the archive name in the install example.
-
-   Tests compare the two manifests with the changelog. Nothing checks the last two, so search the
-   repository for the old version before you open it.
+1. Open a pull request titled `Release x.y.z` that adds a new top section to `CHANGELOG.md`, written from
+   the bodies of the pull requests since the last tag, and sets the new version in `.mcp/server.json`,
+   `.claude-plugin/plugin.json`, `Directory.Build.props` and `README.md`. The tests fail until every
+   version in them matches the changelog.
 2. If the toolchain changed since the last release (SDK, Fallout, a runner image, a package that affects
    AOT), do a dry run on the branch first: `gh workflow run release.yml --ref <branch>`. It runs every leg
    and skips the release job.

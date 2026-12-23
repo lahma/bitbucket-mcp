@@ -27,14 +27,13 @@ namespace Bitbucket.Mcp.Tests;
 public class McpServerManifestTests
 {
     private const string ManifestPath = ".mcp/server.json";
-    private const string ChangelogPath = "CHANGELOG.md";
     private const string ServerProjectPath = "src/Bitbucket.Mcp/Bitbucket.Mcp.csproj";
 
     [Test]
     public void ManifestVersionMatchesTheChangelog()
     {
         var root = RepositoryRoot.FullPath;
-        var changelogVersion = ReadChangelogVersion(root);
+        var changelogVersion = RepositoryRoot.ChangelogVersion();
 
         using var manifest = ReadManifest(root);
         var package = SingleNuGetPackage(manifest);
@@ -126,16 +125,4 @@ public class McpServerManifestTests
 
     private static JsonDocument ReadManifest(string root)
         => JsonDocument.Parse(File.ReadAllText(Path.Combine(root, ManifestPath)));
-
-    /// <summary>
-    /// The version authority: CHANGELOG.md's first line is a <c># version</c> header, which is what
-    /// the Fallout build parses in <c>OnBuildInitialized</c>.
-    /// </summary>
-    private static string ReadChangelogVersion(string root)
-    {
-        var first = File.ReadLines(Path.Combine(root, ChangelogPath)).First().Trim();
-
-        Assert.That(first, Does.StartWith("# "));
-        return first[2..].Trim();
-    }
 }

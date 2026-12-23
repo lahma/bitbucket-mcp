@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Text.RegularExpressions;
 
 using Bitbucket.Mcp.Configuration;
 using Bitbucket.Mcp.Http;
@@ -34,10 +35,8 @@ namespace Bitbucket.Mcp.Tests.Tools;
 public class ToolInventoryTests
 {
     /// <summary>
-    /// The design's tool list (<c>src/Bitbucket.Mcp/Tools/AGENTS.md</c>, *Tool table*), in full and in
-    /// ordinal order. Adding a tool must mean editing this array, that table, <c>Build.cs</c>'s
-    /// <c>ExpectedToolNames</c>, the shipped skill, <c>ToolSchemaTests</c>'s row and the README — six
-    /// places, none optional.
+    /// The design's tool list, in full and in ordinal order. <c>src/Bitbucket.Mcp/Tools/AGENTS.md</c>
+    /// names the other places a new tool goes into.
     /// </summary>
     private static readonly string[] ExpectedToolNames =
     [
@@ -94,6 +93,22 @@ public class ToolInventoryTests
         var actual = ToolTestHost.Tools.Select(tool => tool.ProtocolTool.Name).ToArray();
 
         Assert.That(actual, Is.EqualTo(ExpectedToolNames));
+    }
+
+    /// <summary>
+    /// A row that was never written fails nothing by itself: the tool's title, annotations or arguments
+    /// would just go unchecked.
+    /// </summary>
+    [TestCase(typeof(ToolInventoryTests), nameof(TitleIsTheOneThePlanSpecifies))]
+    [TestCase(typeof(ToolInventoryTests), nameof(AnnotationsMatchThePlanTable))]
+    [TestCase(typeof(ToolSchemaTests), nameof(ToolSchemaTests.InputSchemaExposesExactlyTheModelSuppliedArguments))]
+    public void EveryToolHasOneRowIn(Type fixture, string test)
+    {
+        var rows = Expect.NotNull(fixture.GetMethod(test))
+            .GetCustomAttributes<TestCaseAttribute>()
+            .Select(row => row.Arguments[0]);
+
+        Assert.That(rows, Is.EquivalentTo(ExpectedToolNames));
     }
 
     [TestCase("listPullRequests", "List pull requests")]
@@ -170,6 +185,55 @@ public class ToolInventoryTests
         Assert.That(annotations.DestructiveHint, Is.EqualTo(destructive));
         Assert.That(annotations.IdempotentHint, Is.EqualTo(idempotent));
         Assert.That(annotations.OpenWorldHint, Is.EqualTo(openWorld));
+    }
+
+    /// <summary>The design's table: the four hints of every tool, a dash for one that is absent.</summary>
+    [Test]
+    public void TheToolTableListsEveryToolWithItsAnnotations()
+    {
+        var rows = ToolRows("src/Bitbucket.Mcp/Tools/AGENTS.md", "## Tool table")
+            .Select(cells => string.Join(' ', cells[0], cells[2], cells[3].Trim('*'), cells[4], cells[5]));
+
+        Assert.That(rows, Is.EquivalentTo(ToolTestHost.Tools.Select(tool => Describe(tool.ProtocolTool))));
+
+        static string Describe(Tool tool)
+        {
+            var hints = Expect.NotNull(tool.Annotations);
+
+            return $"`{tool.Name}` {Hint(hints.ReadOnlyHint)} {Hint(hints.DestructiveHint)} "
+                + $"{Hint(hints.IdempotentHint)} {Hint(hints.OpenWorldHint)}";
+        }
+
+        static string Hint(bool? value) => value switch { true => "true", false => "false", null => "—" };
+    }
+
+    /// <summary>The users' table, which says the same in words.</summary>
+    [Test]
+    public void TheReadmeListsEveryToolWithItsAnnotations()
+    {
+        var rows = ToolRows("README.md", "## Tools").Select(cells => $"{cells[0]} {cells[^1]}");
+
+        Assert.That(rows, Is.EquivalentTo(ToolTestHost.Tools.Select(tool => Describe(tool.ProtocolTool))));
+
+        static string Describe(Tool tool)
+        {
+            var hints = Expect.NotNull(tool.Annotations);
+
+            var effect = hints.ReadOnlyHint is true ? "read-only"
+                : hints.DestructiveHint is true ? "write, destructive"
+                : "write, **not** destructive";
+
+            return $"`{tool.Name}` {effect}{(hints.IdempotentHint is true ? ", idempotent" : "")}";
+        }
+    }
+
+    [Test]
+    public void TheReadmeCountsTheTools()
+    {
+        var counts = Regex.Matches(File.ReadAllText(Path.Combine(RepositoryRoot.FullPath, "README.md")), @"\b(\d+) tools\b")
+            .Select(match => match.Groups[1].Value);
+
+        Assert.That(Expect.Single(counts), Is.EqualTo($"{ToolTestHost.Tools.Count}"));
     }
 
     [Test]
@@ -282,4 +346,13 @@ public class ToolInventoryTests
             Assert.That(parameters[1].ParameterType, Is.EqualTo(typeof(BitbucketMcpOptions)));
         }
     }
+
+    /// <summary>The cells of every table row that starts with a backticked name, in one section of a document.</summary>
+    private static IEnumerable<string[]> ToolRows(string path, string heading) =>
+        File.ReadLines(Path.Combine(RepositoryRoot.FullPath, path))
+            .SkipWhile(line => line != heading)
+            .Skip(1)
+            .TakeWhile(line => !line.StartsWith("## ", StringComparison.Ordinal))
+            .Where(line => line.StartsWith("| `", StringComparison.Ordinal))
+            .Select(line => line.Trim('|').Split('|', StringSplitOptions.TrimEntries));
 }

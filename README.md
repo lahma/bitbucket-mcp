@@ -4,7 +4,7 @@
 
 A self-owned [Model Context Protocol](https://modelcontextprotocol.io) server for **Bitbucket
 Cloud**, covering the full pull-request lifecycle and Bitbucket Pipelines build diagnosis in
-twenty-three tools — list, read, diff, comment, edit, resolve, task, review, create, update, check what
+23 tools — list, read, diff, comment, edit, resolve, task, review, create, update, check what
 blocks a merge, merge (merge queues included), decline, and then wait for the build, find the failing
 step and the line of its log that explains it. It includes the gaps in Atlassian's own Bitbucket
 tools (update, decline, request changes, unapprove, diffstat, inline comments, comment edits, thread
@@ -50,7 +50,7 @@ Bitbucket Data Center is explicitly out of scope.
 | `getPipelineStepLog` | Reads a step's build log — the **end** by default, where a step running under `set -e` reports what broke, or the lines matching `pattern` anywhere in it. Always truncated, always visibly. | read-only, idempotent |
 | `listCodeInsights` | Lists a commit's Code Insights reports and the file-and-line findings behind the failing ones — the one build signal that points at the code rather than at a log. | read-only, idempotent |
 
-The five pipeline tools are read-only by design: running or stopping a build needs a write scope on
+The pipeline tools are read-only by design: running or stopping a build needs a write scope on
 top of the read one and spends the workspace's build minutes, and the problem they exist for is
 diagnosis. Reading pipelines does need one scope the pull-request tools do not — see
 *[Authentication](#authentication)*.
@@ -63,7 +63,7 @@ for up to 30 minutes. Every other tool always answers directly, and every client
 without tasks the two waits are cut at 25 seconds and report how far they got.
 
 Every tool is annotated open-world (it talks to a live Bitbucket workspace) and returns structured
-content. `Destructive` defaults to *true* in the MCP SDK, so the six write tools that do not
+content. `Destructive` defaults to *true* in the MCP SDK, so the write tools that do not
 destroy anything say otherwise explicitly — a client should prompt before a merge, not before a
 comment. The full annotation table, and the three rows that are judgement calls rather than readings
 of the API, are in [the tools' AGENTS.md](src/Bitbucket.Mcp/Tools/AGENTS.md#tool-table).

@@ -16,6 +16,18 @@ internal static class RepositoryRoot
     /// <summary>The repository root's full path.</summary>
     internal static string FullPath => Root.Value;
 
+    /// <summary>
+    /// The version authority: <c>CHANGELOG.md</c>'s first line is a <c># version</c> header, which is
+    /// what the Fallout build parses in <c>OnBuildInitialized</c>.
+    /// </summary>
+    internal static string ChangelogVersion()
+    {
+        var first = File.ReadLines(Path.Combine(FullPath, "CHANGELOG.md")).First().Trim();
+
+        Assert.That(first, Does.StartWith("# "));
+        return first[2..].Trim();
+    }
+
     private static string Find()
     {
         for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory is not null; directory = directory.Parent)

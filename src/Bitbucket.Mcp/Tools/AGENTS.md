@@ -2,16 +2,13 @@
 
 ## Adding or changing a tool
 
-Besides its method, a new tool goes into six places. A check fails until the first three are done:
+Besides its method, a new tool goes into six places. `SmokeTest` fails until the first is done, and the
+tests until the others are:
 
-1. `ToolInventoryTests`: `ExpectedToolNames`, in ordinal order, and the count.
-2. `ExpectedToolNames` in `build/Build.cs`, which `SmokeTest` compares with a live `tools/list`.
-3. The shipped skill, `.claude/skills/bitbucket-pull-requests/SKILL.md` (`AgentSkillTests`).
-
-Nothing notices when one of these is missing:
-
-4. Its test rows: the title and the annotations in `ToolInventoryTests`, and the exact parameter names in
-   `ToolSchemaTests`.
+1. `ExpectedToolNames` in `build/Build.cs`.
+2. `ToolInventoryTests`: `ExpectedToolNames` and its count, a title row and an annotations row.
+3. `ToolSchemaTests`: a row with the exact parameter names.
+4. The shipped skill, `.claude/skills/bitbucket-pull-requests/SKILL.md`.
 5. The tool table below.
 6. `README.md`: its tool table and the count in its opening paragraph.
 
