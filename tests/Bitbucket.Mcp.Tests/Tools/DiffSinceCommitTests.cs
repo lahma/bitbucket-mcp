@@ -284,8 +284,8 @@ public class DiffSinceCommitTests
     }
 
     /// <summary>
-    /// The continuation hint has to keep the range: re-running it without sinceCommit would show
-    /// the whole pull request's version of the file instead of more of this one.
+    /// A marker names a call without sinceCommit, which would show the whole pull request's version
+    /// of the file instead of more of this one, so the hint has to say to keep the range.
     /// </summary>
     [Test]
     public async Task ATruncatedRangeDiffSaysToKeepSinceCommit()

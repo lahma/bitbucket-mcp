@@ -62,9 +62,9 @@ internal sealed record DiffFileDiff
 
 /// <summary>The requested files' diffs, truncated to the configured budgets.</summary>
 /// <remarks>
-/// Truncation is never silent: every cut leaves a marker line inside
-/// <see cref="DiffFileDiff.Diff"/>, <see cref="Truncated"/> says that something was cut, and
-/// <see cref="Hint"/> says what to call to see the rest.
+/// Truncation is never silent: <see cref="Truncated"/> says that something was cut, a cut file ends
+/// in a marker line inside <see cref="DiffFileDiff.Diff"/> that says how to see the rest of it, and
+/// <see cref="Hint"/> points at those markers and counts the files left out whole.
 /// </remarks>
 internal sealed record DiffResult
 {
@@ -74,7 +74,7 @@ internal sealed record DiffResult
     /// <summary>Whether anything was left out — a file's tail, whole files, or both.</summary>
     public bool Truncated { get; init; }
 
-    /// <summary>What to call to see what was left out. Absent when nothing was.</summary>
+    /// <summary>How to see what was left out. Absent when nothing was.</summary>
     public string? Hint { get; init; }
 }
 

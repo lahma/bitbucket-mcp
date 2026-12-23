@@ -157,7 +157,9 @@ character budget beside their line budgets: `BITBUCKET_MCP_MAX_DIFF_CHARS` and
   raises it.
 - A marker suggests a call only when that call shows more. The first file cut by a response budget says
   that a re-run shows no more of it and points at a local `git diff`; a log cut by the budget says that a
-  larger `maxLines` comes back the same.
+  larger `maxLines` comes back the same. The `hint` of a diff therefore names no call for a cut file and
+  sends the caller to its marker. It counts the files left out whole, which nothing else in the result
+  does.
 - A result is never empty for want of room. The first file of a diff, the last line of a tail, the first
   line of a head and the first match of a search always come back. A line longer than the whole budget
   is cut inside, keeping its end, its start or the text around the match, and a marker says how much is

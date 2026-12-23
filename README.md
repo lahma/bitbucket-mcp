@@ -28,7 +28,7 @@ Bitbucket Data Center is explicitly out of scope.
 |---|---|---|
 | `listPullRequests` | Lists a repository's pull requests, most recently updated first — a summary per pull request (id, title, state, author, branches, `closeSourceBranch`, web URL). Defaults to open ones only; `sourceBranch` answers "does this branch already have a pull request?", `reviewer` "what is waiting on my review?", `destinationBranch` "what goes into `main`?". | read-only, idempotent |
 | `getPullRequest` | Reads one pull request in full: title, description, state, branches, web URL, reviewers and participants with their approvals. | read-only, idempotent |
-| `getPullRequestDiff` | Fetches a pull request's changes: with no arguments it lists the changed files, and passing `paths` returns those files' unified diff. `sinceCommit` narrows either to what changed since a commit already reviewed. Truncation is always marked inline. | read-only, idempotent |
+| `getPullRequestDiff` | Fetches a pull request's changes: with no arguments it lists the changed files, and passing `paths` returns those files' unified diff. `sinceCommit` narrows either to what changed since a commit already reviewed. Truncation is always marked. | read-only, idempotent |
 | `getPullRequestComments` | Lists a pull request's comments — general and inline — oldest first, with deleted comments filtered out; `unresolvedOnly` leaves out the threads already resolved. | read-only, idempotent |
 | `listDefaultReviewers` | Lists the repository's effective default reviewers with their account UUIDs, including the ones inherited from its project. Where reviewer UUIDs come from when there is no pull request to read them off. | read-only, idempotent |
 | `listPullRequestStatuses` | Lists the build statuses reported against a pull request, each with the URL of its run. | read-only, idempotent |
@@ -472,9 +472,10 @@ A review, end to end:
 
    Naming `paths` is what selects the diff — `mode` does not have to be set, and setting it to
    `"diffstat"` alongside `paths` is refused rather than silently ignored. Paths are spelled
-   exactly as diffstat reported them. The response carries `truncated` and a `hint` naming the call
-   that shows the rest; every cut also leaves a visible marker inside the diff text. A truncated
-   diff is never presented as a whole one.
+   exactly as diffstat reported them. The response carries `truncated`, and a truncated diff is never
+   presented as a whole one. A cut file ends in a visible marker that names the call that shows the
+   rest, or says that no call does because the file is larger than one response holds. The `hint`
+   says how many files were left out whole.
 
 5. **Comment on a line.**
 
