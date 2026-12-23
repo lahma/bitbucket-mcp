@@ -2,6 +2,7 @@ using System.Net;
 using System.Text.Json;
 
 using Bitbucket.Mcp.Http;
+using Bitbucket.Mcp.Tests.Diffs;
 using Bitbucket.Mcp.Tests.Http;
 using Bitbucket.Mcp.Tools;
 using Bitbucket.Mcp.Tools.Models;
@@ -1015,8 +1016,9 @@ public class ToolBehaviourTests
     }
 
     /// <summary>
-    /// Truncation is never silent: the cut is marked inside the diff text, the result says it
-    /// happened, and the hint says which call would fetch the rest.
+    /// Truncation is never silent: the cut is marked inside the diff text with the call that fetches
+    /// the rest, the result says it happened, and the hint sends the caller to the marker. No file is
+    /// missing, so the hint does not send the caller to list them.
     /// </summary>
     [Test]
     public async Task ATruncatedDiffSaysSoInTheTextAndInTheResult()
@@ -1038,13 +1040,73 @@ public class ToolBehaviourTests
             cancellationToken: TestContext.CurrentContext.CancellationToken);
 
         Assert.That(result.Diff!.Truncated, Is.True);
-        Assert.That(result.Diff.Hint!, Does.Contain("mode=\"diffstat\""));
+        Assert.That(result.Diff.Hint!, Does.Contain("ends in a marker"));
+        Assert.That(result.Diff.Hint, Does.Not.Contain("diffstat"));
 
         var file = Expect.Single(result.Diff.Files);
         Assert.That(file.Truncated, Is.True);
         Assert.That(file.LinesShown, Is.EqualTo(2));
         Assert.That(file.Diff!, Does.Contain("[truncated:"));
         Assert.That(file.Diff, Does.Contain("maxLinesPerFile="));
+    }
+
+    /// <summary>
+    /// A file past the response's own character budget comes back the same from every call, so
+    /// neither its marker nor the hint beside it may ask for another one.
+    /// </summary>
+    [Test]
+    public async Task AFileLargerThanOneResponseIsNotSentToARerunByTheHint()
+    {
+        using var handler = new StubHttpMessageHandler();
+        handler.Enqueue(HttpStatusCode.OK, DiffFixtures.Read(DiffFixtures.LargeFile), "text/plain");
+
+        using var client = ToolTestHost.CreateClient(handler);
+
+        var result = await PullRequestReadTools.GetPullRequestDiffAsync(
+            client,
+            ToolTestHost.CreateOptions() with { MaxDiffChars = 2_000 },
+            Repository,
+            42,
+            Workspace,
+            paths: ["src/Generated/BigTable.cs"],
+            maxLinesPerFile: 5_000,
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        Assert.That(Expect.Single(result.Diff!.Files).Diff!, Does.Contain("a re-run shows no more of it"));
+        Assert.That(result.Diff.Hint!, Does.Contain("ends in a marker"));
+        Assert.That(result.Diff.Hint, Does.Not.Contain("getPullRequestDiff"));
+        Assert.That(result.Diff.Hint, Does.Not.Contain("maxLinesPerFile"));
+    }
+
+    /// <summary>
+    /// A file left out whole has no marker of its own, so the hint is where the caller learns that
+    /// files are missing and how to get them. It mentions markers only when a file here has one.
+    /// </summary>
+    [TestCase(20, 3, true)]
+    [TestCase(17, 2, false)]
+    public async Task FilesLeftOutOfADiffAreCountedInTheHint(int maxDiffLines, int filesShown, bool lastFileCut)
+    {
+        using var handler = new StubHttpMessageHandler();
+        handler.Enqueue(HttpStatusCode.OK, DiffFixtures.Read(DiffFixtures.MultiFile), "text/plain");
+
+        using var client = ToolTestHost.CreateClient(handler);
+
+        var result = await PullRequestReadTools.GetPullRequestDiffAsync(
+            client,
+            ToolTestHost.CreateOptions() with { MaxDiffLines = maxDiffLines },
+            Repository,
+            42,
+            Workspace,
+            mode: "diff",
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        Assert.That(result.Diff!.Truncated, Is.True);
+        Assert.That(result.Diff.Files, Has.Exactly(filesShown).Items);
+        Assert.That(result.Diff.Files[^1].Truncated, Is.EqualTo(lastFileCut));
+        Assert.That(result.Diff.Hint!, Does.Contain($"Only {filesShown} of the 7 files"));
+        Assert.That(result.Diff.Hint, Does.Contain("paths="));
+        Assert.That(result.Diff.Hint, Does.Contain("mode=\"diffstat\" without paths"));
+        Assert.That(result.Diff.Hint!.Contains("marker", StringComparison.Ordinal), Is.EqualTo(lastFileCut));
     }
 
     /// <summary>

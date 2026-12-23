@@ -164,7 +164,7 @@ internal sealed class PullRequestReadTools
         "(mode=\"diffstat\"); passing paths switches it to the unified diff for exactly those files, so the " +
         "two-step workflow is diffstat first, then paths. Asking for a whole pull request's diff fails on " +
         "large ones. In diff mode the output is truncated to line and character budgets and every cut is " +
-        "marked inline — never treat a truncated diff as the whole change. Copy a line out of the returned " +
+        "marked — never treat a truncated diff as the whole change. Copy a line out of the returned " +
         "diff verbatim to use as codeSnippet when commenting with addPullRequestComment.")]
     public static async Task<PullRequestDiffResult> GetPullRequestDiffAsync(
         BitbucketApiClient client,

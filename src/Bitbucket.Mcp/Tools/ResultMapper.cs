@@ -1,3 +1,5 @@
+using System.Globalization;
+
 using Bitbucket.Mcp.Diffs;
 using Bitbucket.Mcp.Http;
 using Bitbucket.Mcp.Http.Models;
@@ -224,8 +226,8 @@ internal static partial class ResultMapper
     /// <summary>Maps a truncated diff, attaching the continuation hint when anything was cut.</summary>
     /// <param name="diff">The truncated diff.</param>
     /// <param name="sinceCommit">
-    /// Whether the diff spans a range from <c>sinceCommit</c>, which the continuation call has to
-    /// keep: without it, the same paths come back as the whole pull request's diff instead.
+    /// Whether the diff spans a range from <c>sinceCommit</c>, which a further call has to keep:
+    /// without it, the same paths come back as the whole pull request's diff instead.
     /// </param>
     internal static DiffResult Diff(TruncatedDiff diff, bool sinceCommit = false)
     {
@@ -250,13 +252,43 @@ internal static partial class ResultMapper
         {
             Files = files,
             Truncated = diff.Truncated,
-            Hint = diff.Truncated
-                ? "Part of this diff was left out; every cut is marked inline in the diff text. To see more, " +
-                  "call getPullRequestDiff again" + (sinceCommit ? ", keeping sinceCommit," : null) +
-                  " with paths=[\"...\"] naming fewer files and a larger maxLinesPerFile, or with " +
-                  "mode=\"diffstat\" to list every changed file first."
-                : null,
+            Hint = DiffHint(diff, sinceCommit),
         };
+    }
+
+    /// <summary>Says how to see what was left out of a diff, or nothing when it is whole.</summary>
+    /// <remarks>
+    /// Whether a call shows more of a cut file depends on the budget that cut it, which its marker
+    /// knows, so the hint names no call for one and sends the caller to the marker. Files left out
+    /// whole have no marker in the result: the hint is the only place that counts them.
+    /// </remarks>
+    private static string? DiffHint(TruncatedDiff diff, bool sinceCommit)
+    {
+        if (!diff.Truncated)
+        {
+            return null;
+        }
+
+        string? hint = null;
+
+        if (diff.Files.Any(static file => file.Truncated))
+        {
+            hint = "A file with truncated=true ends in a marker that says how to see the rest of it: the call to " +
+                   "make, or a local git diff when no call shows more.";
+        }
+
+        if (diff.FilesShown < diff.FilesTotal)
+        {
+            hint = Append(
+                hint,
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"Only {diff.FilesShown} of the {diff.FilesTotal} files in this diff are here: call getPullRequestDiff again with paths=[\"...\"] naming the missing ones. mode=\"diffstat\" without paths lists every changed file."));
+        }
+
+        return sinceCommit
+            ? Append(hint, "Keep sinceCommit in any further call, or it answers for the whole pull request.")
+            : hint;
     }
 
     /// <summary>
