@@ -10,8 +10,9 @@ namespace Bitbucket.Mcp.Diffs;
 /// <remarks>
 /// <para>
 /// The one rule this type exists to enforce: <b>truncation is always visible</b>. A model that
-/// silently receives half a file will review the half it can see and report the file as fine, so
-/// every cut leaves exactly one marker line saying what was dropped and which call would fetch it.
+/// silently receives half a file will review the half it can see and report the file as fine, so a
+/// file cut short ends in exactly one marker line saying what was dropped and which call would fetch
+/// it, and files left out whole are counted.
 /// </para>
 /// <para>
 /// The line budgets are spent on body lines only (see <see cref="TruncatedDiff"/>). The character
@@ -20,10 +21,11 @@ namespace Bitbucket.Mcp.Diffs;
 /// nobody can see is the one thing worse than a slightly larger response.
 /// </para>
 /// <para>
-/// Files are emitted in diff order until a response budget runs out; the rest are named only by
-/// count, because listing them is what <c>mode="diffstat"</c> is for. A file is never started
-/// without its whole header, except the first, which is always started: a response with no file
-/// in it would send the caller round the same call for ever.
+/// Files are emitted in diff order until a response budget runs out; the rest are only counted,
+/// because listing them is what <c>mode="diffstat"</c> is for, and
+/// <see cref="Tools.ResultMapper.Diff"/> puts the count into words. A file is never started without
+/// its whole header, except the first, which is always started: a response with no file in it would
+/// send the caller round the same call for ever.
 /// </para>
 /// <para>
 /// A marker names the call that shows more, and that call has to exist. A file cut by its own
@@ -64,7 +66,6 @@ internal static class DiffTruncator
         var remainingChars = (long) charBudget;
 
         var entries = new List<TruncatedDiffFile>(files.Count);
-        var text = new StringBuilder();
         var linesShown = 0;
         var truncated = false;
 
@@ -125,40 +126,26 @@ internal static class DiffTruncator
                 truncated = true;
             }
 
-            var fileText = rendered.ToString();
-
             entries.Add(new TruncatedDiffFile
             {
                 Path = file.Path,
                 Status = file.Status,
-                Text = fileText,
+                Text = rendered.ToString(),
                 Truncated = fileTruncated,
                 LinesShown = shown,
                 LinesTotal = total,
             });
 
-            AppendLine(text, fileText);
             linesShown += shown;
             remaining -= shown;
         }
 
-        string? notice = null;
-
-        if (entries.Count < files.Count)
-        {
-            notice = FilesMarker(entries.Count, files.Count);
-            AppendLine(text, notice);
-            truncated = true;
-        }
-
         return new TruncatedDiff
         {
-            Text = text.ToString(),
-            Truncated = truncated,
+            Truncated = truncated || entries.Count < files.Count,
             FilesShown = entries.Count,
             FilesTotal = files.Count,
             LinesShown = linesShown,
-            FilesOmittedNotice = notice,
             Files = entries,
         };
     }
@@ -182,11 +169,6 @@ internal static class DiffTruncator
         string.Create(
             CultureInfo.InvariantCulture,
             $"… [truncated: {shown} of {total} lines shown for {path} — the file is larger than one response holds ({limit}), so a re-run shows no more of it; read the rest in a local checkout with git diff]");
-
-    private static string FilesMarker(int filesShown, int filesTotal) =>
-        string.Create(
-            CultureInfo.InvariantCulture,
-            $"… [truncated: {filesShown} of {filesTotal} files shown — re-run getPullRequestDiff with mode=\"diffstat\" to list all files, then request specific paths]");
 
     /// <summary>What <paramref name="lines"/> cost against the character budget: each line and its newline.</summary>
     private static long Cost(IReadOnlyList<string> lines)
