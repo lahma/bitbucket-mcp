@@ -37,12 +37,10 @@ public sealed class DiffTruncatorTests
     {
         var result = DiffTruncator.Truncate([], 400, 4000, NoCharacterBudget);
 
-        Assert.That(result.Text, Is.EqualTo(string.Empty));
         Assert.That(result.Truncated, Is.False);
         Assert.That(result.FilesShown, Is.EqualTo(0));
         Assert.That(result.FilesTotal, Is.EqualTo(0));
         Assert.That(result.LinesShown, Is.EqualTo(0));
-        Assert.That(result.FilesOmittedNotice, Is.Null);
         Assert.That(result.Files, Is.Empty);
     }
 
@@ -56,12 +54,10 @@ public sealed class DiffTruncatorTests
         Assert.That(result.FilesShown, Is.EqualTo(7));
         Assert.That(result.FilesTotal, Is.EqualTo(7));
         Assert.That(result.LinesShown, Is.EqualTo(32)); // see the table in the class remarks
-        Assert.That(result.FilesOmittedNotice, Is.Null);
-        Assert.That(CountOccurrences(result.Text, "[truncated:"), Is.EqualTo(0));
 
-        // Nothing is dropped and nothing is reordered: the rendering is the fixture itself, minus
-        // only its trailing newline (files are joined with, not terminated by, a newline).
-        Assert.That(result.Text, Is.EqualTo(raw[..^1]));
+        // Nothing is dropped, added or reordered: the files' texts, one after the other, are the
+        // fixture itself, minus only its trailing newline (no text ends in one).
+        Assert.That(string.Join('\n', result.Files.Select(static file => file.Text)), Is.EqualTo(raw[..^1]));
     }
 
     /// <summary>
@@ -87,13 +83,12 @@ public sealed class DiffTruncatorTests
 
         // Exactly one marker, for exactly the one file that was cut.
         Assert.That(CountOccurrences(file.Text, "[truncated:"), Is.EqualTo(1));
-        Assert.That(CountOccurrences(result.Text, "[truncated:"), Is.EqualTo(1));
 
+        // Every file was emitted; only its tail was cut.
         Assert.That(result.Truncated, Is.True);
         Assert.That(result.LinesShown, Is.EqualTo(400));
         Assert.That(result.FilesShown, Is.EqualTo(1));
         Assert.That(result.FilesTotal, Is.EqualTo(1));
-        Assert.That(result.FilesOmittedNotice, Is.Null); // every file was emitted; only its tail was cut
     }
 
     [Test]
@@ -164,9 +159,10 @@ public sealed class DiffTruncatorTests
         var file = Expect.Single(result.Files);
 
         Assert.That(LastLine(file.Text), Is.EqualTo(ExpectedLimitMarker("src/Generated/BigTable.cs", file.LinesShown, 4201, "2000 characters")));
-        Assert.That(CountOccurrences(result.Text, "[truncated:"), Is.EqualTo(1));
+        Assert.That(CountOccurrences(file.Text, "[truncated:"), Is.EqualTo(1));
         Assert.That(result.Truncated, Is.True);
-        Assert.That(result.FilesOmittedNotice, Is.Null);
+        Assert.That(result.FilesShown, Is.EqualTo(1));
+        Assert.That(result.FilesTotal, Is.EqualTo(1));
     }
 
     /// <summary>
@@ -190,25 +186,27 @@ public sealed class DiffTruncatorTests
 
         // Nothing is left for files[3], not even its header.
         Assert.That(result.FilesShown, Is.EqualTo(3));
-        Assert.That(result.FilesOmittedNotice, Is.EqualTo("… [truncated: 3 of 7 files shown — re-run getPullRequestDiff with mode=\"diffstat\" to list all files, then request specific paths]"));
+        Assert.That(result.FilesTotal, Is.EqualTo(7));
     }
 
     /// <summary>
-    /// Headers are never cut, so a file whose header no longer fits is not started: it is left to
-    /// the files marker whole rather than shown as a header with nothing under it.
+    /// Headers are never cut, so a file whose header no longer fits is not started: it is left out
+    /// whole rather than shown as a header with nothing under it. No file is cut short here, and the
+    /// diff is truncated all the same.
     /// </summary>
     [Test]
-    public void AFileWhoseHeaderDoesNotFitIsLeftToTheFilesMarker()
+    public void AFileWhoseHeaderDoesNotFitIsLeftOutWhole()
     {
         var files = DiffFixtures.Split(DiffFixtures.MultiFile);
         var budget = Cost(files[0]) + Cost(files[1]) + Cost(files[2].Header) - 1;
 
         var result = DiffTruncator.Truncate(files, 100, 4000, budget);
 
+        Assert.That(result.Truncated, Is.True);
         Assert.That(result.FilesShown, Is.EqualTo(2));
+        Assert.That(result.FilesTotal, Is.EqualTo(7));
         Assert.That(result.Files[1].Truncated, Is.False);
         Assert.That(result.LinesShown, Is.EqualTo(17));
-        Assert.That(result.FilesOmittedNotice, Is.EqualTo("… [truncated: 2 of 7 files shown — re-run getPullRequestDiff with mode=\"diffstat\" to list all files, then request specific paths]"));
     }
 
     /// <summary>
@@ -230,7 +228,7 @@ public sealed class DiffTruncatorTests
     }
 
     /// <summary>
-    /// The one place the whole-response marker is spelled out character for character.
+    /// The files that fit are the diff's first ones, in its order, and the ones left out are counted.
     /// </summary>
     /// <remarks>
     /// With a 20-line response budget over the multi-file fixture: files[0] spends 0 (no body),
@@ -238,18 +236,16 @@ public sealed class DiffTruncatorTests
     /// the budget is gone before files[3] — so 3 of 7 files are shown and 20 lines emitted.
     /// </remarks>
     [Test]
-    public void GlobalMarkerTextIsExactWhenFilesAreDroppedEntirely()
+    public void FilesPastTheResponseBudgetAreLeftOutAndCounted()
     {
-        var result = DiffTruncator.Truncate(DiffFixtures.Split(DiffFixtures.MultiFile), 100, 20, NoCharacterBudget);
+        var files = DiffFixtures.Split(DiffFixtures.MultiFile);
+        var result = DiffTruncator.Truncate(files, 100, 20, NoCharacterBudget);
 
         Assert.That(result.Truncated, Is.True);
         Assert.That(result.FilesShown, Is.EqualTo(3));
         Assert.That(result.FilesTotal, Is.EqualTo(7));
         Assert.That(result.LinesShown, Is.EqualTo(20));
-        Assert.That(result.Files.Count, Is.EqualTo(3));
-
-        Assert.That(result.FilesOmittedNotice, Is.EqualTo("… [truncated: 3 of 7 files shown — re-run getPullRequestDiff with mode=\"diffstat\" to list all files, then request specific paths]"));
-        Assert.That(LastLine(result.Text), Is.EqualTo(result.FilesOmittedNotice));
+        Assert.That(result.Files.Select(static file => file.Path), Is.EqualTo(files.Take(3).Select(static file => file.Path)));
     }
 
     [Test]
@@ -269,22 +265,6 @@ public sealed class DiffTruncatorTests
         Assert.That(result.Files[2].LinesTotal, Is.EqualTo(5));
         Assert.That(CountOccurrences(result.Files[2].Text, "[truncated:"), Is.EqualTo(1));
         Assert.That(LastLine(result.Files[2].Text), Is.EqualTo(ExpectedFileMarker("docs/new notes.md", 3, 5, 100)));
-
-        // One per-file marker plus the one whole-response notice, and no others.
-        Assert.That(CountOccurrences(result.Text, "[truncated:"), Is.EqualTo(2));
-    }
-
-    [Test]
-    public void TextIsTheFileTextsAndTheNoticeJoinedByNewlines()
-    {
-        var result = DiffTruncator.Truncate(DiffFixtures.Split(DiffFixtures.MultiFile), 100, 20, NoCharacterBudget);
-
-        var parts = result.Files.Select(static file => file.Text).ToList();
-
-        Assert.That(result.FilesOmittedNotice, Is.Not.Null);
-        parts.Add(result.FilesOmittedNotice);
-
-        Assert.That(result.Text, Is.EqualTo(string.Join('\n', parts)));
     }
 
     [Test]
@@ -311,8 +291,6 @@ public sealed class DiffTruncatorTests
         Assert.That(result.FilesShown, Is.EqualTo(0));
         Assert.That(result.FilesTotal, Is.EqualTo(7));
         Assert.That(result.LinesShown, Is.EqualTo(0));
-        Assert.That(result.FilesOmittedNotice, Is.EqualTo("… [truncated: 0 of 7 files shown — re-run getPullRequestDiff with mode=\"diffstat\" to list all files, then request specific paths]"));
-        Assert.That(result.Text, Is.EqualTo(result.FilesOmittedNotice));
     }
 
     /// <summary>

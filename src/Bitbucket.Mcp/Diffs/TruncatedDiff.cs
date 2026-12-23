@@ -11,17 +11,13 @@ namespace Bitbucket.Mcp.Diffs;
 /// that cannot be attributed to anything.
 /// </para>
 /// <para>
-/// <see cref="Text"/> is the complete rendering, including every truncation marker. The markers are
-/// also reachable structurally (<see cref="TruncatedDiffFile.Truncated"/> and
-/// <see cref="FilesOmittedNotice"/>) so a caller that renders the per-file entries itself cannot
-/// accidentally present a truncated diff as a whole one.
+/// A file cut short says so itself, in the marker that ends its <see cref="TruncatedDiffFile.Text"/>.
+/// Files left out whole leave no trace in <see cref="Files"/>, so whoever presents this has to say it
+/// from <see cref="FilesShown"/> and <see cref="FilesTotal"/>.
 /// </para>
 /// </remarks>
 internal sealed record TruncatedDiff
 {
-    /// <summary>The rendered diff: every emitted file, in order, with all truncation markers.</summary>
-    internal required string Text { get; init; }
-
     /// <summary>Whether anything at all was left out — a file's tail, whole files, or both.</summary>
     internal bool Truncated { get; init; }
 
@@ -33,12 +29,6 @@ internal sealed record TruncatedDiff
 
     /// <summary>Body lines emitted across all files.</summary>
     internal int LinesShown { get; init; }
-
-    /// <summary>
-    /// The marker describing files that were dropped entirely, or <see langword="null"/> when every
-    /// file was emitted. Already included at the end of <see cref="Text"/>.
-    /// </summary>
-    internal string? FilesOmittedNotice { get; init; }
 
     /// <summary>The files that were emitted, in diff order.</summary>
     internal IReadOnlyList<TruncatedDiffFile> Files { get; init; } = [];
