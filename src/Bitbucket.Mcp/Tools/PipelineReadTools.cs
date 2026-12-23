@@ -63,9 +63,9 @@ internal sealed class PipelineReadTools
         "the flattened state (SUCCESSFUL, FAILED, ERROR, STOPPED, EXPIRED, PENDING, RUNNING, PAUSED or " +
         "HALTED), the branch and commit it ran on, how long it took, and both of the identifiers that address " +
         "it later: uuid and buildNumber. To find a pull request's builds, pass its source branch as " +
-        "targetBranch, or its sourceCommit as commit. An empty list means the repository has never run a " +
-        "pipeline, not that the build failed. Results are paginated: pass the returned nextCursor back as " +
-        "cursor for the next page.")]
+        "targetBranch, or its sourceCommit as commit. An empty list never means that the build failed: no run " +
+        "matches the filters or, with none set, the repository has never run a pipeline. Results are " +
+        "paginated: pass the returned nextCursor back as cursor for the next page.")]
     public static async Task<PipelineListResult> ListPipelinesAsync(
         BitbucketApiClient client,
         BitbucketMcpOptions options,

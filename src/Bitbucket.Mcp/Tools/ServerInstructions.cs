@@ -17,7 +17,7 @@ internal static class ServerInstructions
 
         - workspace and repository are the two URL segments of bitbucket.org/{workspace}/{repository} — slugs, never display names. workspace may be omitted when BITBUCKET_DEFAULT_WORKSPACE is set.
         - Diffs come in two steps. Call getPullRequestDiff with no paths to see which files changed, then call it again with paths=["..."] for the files you actually need — paths is what selects the diff, so mode never has to be set. A whole-pull-request diff fails outright on large pull requests, so never ask for one speculatively.
-        - Truncation is always marked inside the diff text and flagged by `truncated`; re-run with paths and a larger maxLinesPerFile to see the rest.
+        - Truncation is always marked inside the diff text and flagged by `truncated`. Follow the marker: it names the call that shows more, or says that a re-run will not.
         - Paging: pass a result's nextCursor back verbatim as cursor. Cursors are opaque — never edit, decode or invent one.
         - Inline comments: prefer codeSnippet, the exact text of the line copied out of the diff, over line numbers. addPullRequestComment resolves it against the diff and reports ambiguity rather than guessing; omit path for a comment on the pull request itself.
         - Reviewers are Bitbucket account UUIDs in braced form ({...}), never names or emails. Read them from listDefaultReviewers, or from getPullRequest on an existing pull request.

@@ -5,7 +5,8 @@ using System.Text;
 namespace Bitbucket.Mcp.Tests;
 
 /// <summary>
-/// Hand-rolled <see cref="HttpMessageHandler"/> stub (AGENTS.md: no mocking libraries).
+/// Hand-rolled <see cref="HttpMessageHandler"/> stub (the test project's AGENTS.md: no mocking
+/// libraries).
 /// Responses are served from a FIFO queue of responders, falling back to
 /// <see cref="Fallback"/>; every request is recorded with its body captured eagerly,
 /// because <see cref="HttpClient"/> disposes request content after the send completes.

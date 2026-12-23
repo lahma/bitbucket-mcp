@@ -66,7 +66,7 @@ Every tool is annotated open-world (it talks to a live Bitbucket workspace) and 
 content. `Destructive` defaults to *true* in the MCP SDK, so the six write tools that do not
 destroy anything say otherwise explicitly — a client should prompt before a merge, not before a
 comment. The full annotation table, and the three rows that are judgement calls rather than readings
-of the API, are in [AGENTS.md](AGENTS.md#tool-table).
+of the API, are in [the tools' AGENTS.md](src/Bitbucket.Mcp/Tools/AGENTS.md#tool-table).
 
 ## Install
 
@@ -872,7 +872,7 @@ stderr; MCP clients usually surface it in a server log pane.
   seventeen — every one of them from Microsoft or the official MCP organisation. All of it is
   centrally pinned in `Directory.Packages.props` with transitive pinning on, and the MCP SDK and its
   Tasks extension are pinned to an exact version. Adding one requires a recorded decision in
-  [AGENTS.md](AGENTS.md). Builds are deterministic and SourceLink-enabled, so a release binary can
+  [docs/package-budget.md](docs/package-budget.md). Builds are deterministic and SourceLink-enabled, so a release binary can
   be traced back to the commit it came from.
 
 ## Building from source
@@ -914,9 +914,10 @@ why each release leg packs its own platform's tool package (`PackRuntime --runti
 
 ## Contributing
 
-Read [AGENTS.md](AGENTS.md) first. It records the design decisions, the package budget, and the
-handful of hard rules that are easy to break by accident (no `Console.Write` outside `Cli/`, never
-hand-edit the generated `build.yml`, never a bare `build` rule in `.gitignore`).
+Read [AGENTS.md](AGENTS.md) first. It has the handful of hard rules that are easy to break by
+accident (no `Console.Write` outside `Cli/`, never hand-edit the generated `build.yml`, never a bare
+`build` rule in `.gitignore`), and it points to the file for each area, where the design decisions
+and the package budget are recorded.
 
 ## License
 

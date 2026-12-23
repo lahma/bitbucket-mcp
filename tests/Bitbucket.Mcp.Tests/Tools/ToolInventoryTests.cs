@@ -34,9 +34,10 @@ namespace Bitbucket.Mcp.Tests.Tools;
 public class ToolInventoryTests
 {
     /// <summary>
-    /// The design's tool list (AGENTS.md, *Tool table*), in full and in ordinal order. Adding a tool
-    /// must mean editing this array, that table, <c>Build.cs</c>'s <c>ExpectedToolNames</c>, the
-    /// shipped skill, <c>ToolSchemaTests</c>'s row and the README — six places, none optional.
+    /// The design's tool list (<c>src/Bitbucket.Mcp/Tools/AGENTS.md</c>, *Tool table*), in full and in
+    /// ordinal order. Adding a tool must mean editing this array, that table, <c>Build.cs</c>'s
+    /// <c>ExpectedToolNames</c>, the shipped skill, <c>ToolSchemaTests</c>'s row and the README — six
+    /// places, none optional.
     /// </summary>
     private static readonly string[] ExpectedToolNames =
     [
@@ -127,9 +128,10 @@ public class ToolInventoryTests
     }
 
     /// <summary>
-    /// The annotation table from AGENTS.md, verbatim. A <see langword="null"/> destructive hint means
-    /// the annotation is absent, which is what the read-only tools want: <c>readOnlyHint</c>
-    /// already says they change nothing, and a destructive hint on a read tool is noise.
+    /// The annotation table from <c>src/Bitbucket.Mcp/Tools/AGENTS.md</c>, verbatim. A
+    /// <see langword="null"/> destructive hint means the annotation is absent, which is what the
+    /// read-only tools want: <c>readOnlyHint</c> already says they change nothing, and a destructive
+    /// hint on a read tool is noise.
     /// </summary>
     [TestCase("listPullRequests", true, null, true, true)]
     [TestCase("getPullRequest", true, null, true, true)]
