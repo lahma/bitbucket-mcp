@@ -138,8 +138,9 @@ usually unnecessary.
 2. `listPipelines` to find the run. `targetBranch` is the pull request's `sourceBranch`; `commit`
    is its `sourceCommit`, which is more precise when the branch has moved on. `status` takes the
    same words results report (`FAILED`, `SUCCESSFUL`, `RUNNING`, …), and an unrecognised one is
-   refused rather than silently matching nothing. An empty list means the repository has never run
-   a pipeline — not that the build failed.
+   refused rather than silently matching nothing. An empty list means that no run matches those
+   filters or, with none set, that the repository has never run a pipeline — not that the build
+   failed.
 3. `getPipeline` on that run. It returns the steps and `failedStepUuid` in one call. **Read the
    failing step's `errorMessage` before going further**: "the step timed out", "the image could not
    be pulled" and their kind are the whole answer, and reading a log to rediscover them wastes a
