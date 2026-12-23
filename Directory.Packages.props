@@ -5,7 +5,8 @@
     <CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled>
   </PropertyGroup>
 
-  <!-- The complete package budget. Adding anything here requires a recorded decision in AGENTS.md. -->
+  <!-- The complete package budget. Adding anything here requires a recorded decision in
+       docs/package-budget.md. -->
   <ItemGroup Label="App">
     <!-- Exact pin: the MCP SDK's AOT/serializer contract is verified against this version only. -->
     <PackageVersion Include="ModelContextProtocol" Version="[2.4.0]" />

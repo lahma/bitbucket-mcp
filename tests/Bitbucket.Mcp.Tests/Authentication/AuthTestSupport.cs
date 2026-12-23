@@ -20,8 +20,8 @@ namespace Bitbucket.Mcp.Tests.Authentication;
 /// </summary>
 /// <remarks>
 /// Nothing here uses a mocking or assertion library, and nothing mutates the process environment or
-/// the real per-OS token location (AGENTS.md: the package budget is closed, and the tests have to
-/// stay parallel-safe).
+/// the real per-OS token location (the test project's AGENTS.md: the package budget covers tests too,
+/// and they have to stay parallel-safe).
 /// </remarks>
 internal static class AuthTestSupport
 {

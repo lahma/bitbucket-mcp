@@ -102,8 +102,8 @@ internal sealed class StubCredentialProvider : ICredentialProvider
 /// it — which is itself observable as an empty <see cref="Delays"/> list.
 /// </para>
 /// <para>
-/// No package provides this (AGENTS.md: no mocking libraries), and the delays are the point of the
-/// retry tests, so it is ~40 lines of hand-rolled clock.
+/// No package provides this (the test project's AGENTS.md: no mocking libraries), and the delays are
+/// the point of the retry tests, so it is ~40 lines of hand-rolled clock.
 /// </para>
 /// </remarks>
 internal sealed class ManualTimeProvider : TimeProvider

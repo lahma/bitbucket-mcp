@@ -16,8 +16,9 @@ namespace Bitbucket.Mcp.Tests;
 /// schema only sees its own tool. Nothing loads that file at build time, so it is exactly the kind
 /// of document that keeps advertising last month's tool surface: the inventory grew from ten tools
 /// to sixteen during development, and a skill written before that would still read as correct.
-/// This test is what makes the skill a third place a tool has to be added, alongside AGENTS.md's
-/// <em>Tool table</em> and <see cref="Tools.ToolInventoryTests"/>.
+/// This test is what makes the skill a third place a tool has to be added, alongside the
+/// <em>Tool table</em> in <c>src/Bitbucket.Mcp/Tools/AGENTS.md</c> and
+/// <see cref="Tools.ToolInventoryTests"/>.
 /// </para>
 /// <para>
 /// It checks both directions. A name the skill uses that no tool answers to sends a model at a
@@ -40,7 +41,7 @@ public class AgentSkillTests
     /// <summary>
     /// The canonical skill location. <c>.claude/skills/</c> is what Claude Code loads as a project
     /// skill from a checkout, and what Cursor and VS Code read for compatibility; every other tool
-    /// is pointed at this path from AGENTS.md and README.md rather than given a second copy.
+    /// is pointed at this path from README.md rather than given a second copy.
     /// </summary>
     private const string SkillDirectory = ".claude/skills/bitbucket-pull-requests";
 
